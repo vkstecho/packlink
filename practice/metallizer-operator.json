@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "revision": 1,
+  "id": "metallizer-operator",
+  "title": {"en": "Metallizer Operator sample", "hi": "मेटलाइज़र ऑपरेटर अभ्यास नमूना"},
+  "questions": [
+    {
+      "id": "vacuum-recovery",
+      "skill": {"en": "Vacuum recovery", "hi": "वैक्यूम रिकवरी"},
+      "prompt": {"en": "Describe a shift when vacuum recovery took longer than expected. What did you check, escalate and record?", "hi": "उस शिफ्ट के बारे में बताइए जब वैक्यूम रिकवरी में अधिक समय लगा। आपने क्या जाँचा, किसे बताया और क्या दर्ज किया?"},
+      "checklist": [
+        {"en": "Describe the situation and the readings you saw.", "hi": "स्थिति और देखी गई रीडिंग बताइए।"},
+        {"en": "Explain when you escalated and what you logged.", "hi": "बताइए कि आपने समस्या कब बताई और लॉग में क्या लिखा।"}
+      ],
+      "training": {"en": "Practise giving a handover with the time, reading, action taken and next check.", "hi": "हैंडओवर में समय, रीडिंग, की गई कार्रवाई और अगली जाँच बताने का अभ्यास करें।"}
+    },
+    {
+      "id": "roll-change",
+      "skill": {"en": "Roll change", "hi": "रोल बदलना"},
+      "prompt": {"en": "How do you prepare for a roll change and check the first output after restart?", "hi": "रोल बदलने की तैयारी कैसे करते हैं और मशीन दोबारा चलने पर पहला आउटपुट कैसे जाँचते हैं?"},
+      "checklist": [
+        {"en": "Mention the site procedure and your role in the team.", "hi": "साइट की प्रक्रिया और टीम में अपनी भूमिका बताइए।"},
+        {"en": "Explain how you verify quality after restart.", "hi": "दोबारा शुरू करने के बाद गुणवत्ता की पुष्टि कैसे करते हैं, बताइए।"}
+      ]
+    },
+    {
+      "id": "quality-deviation",
+      "skill": {"en": "Quality checks", "hi": "गुणवत्ता जाँच"},
+      "prompt": {"en": "Tell us how you handled a coating quality deviation during a run.", "hi": "बताइए कि उत्पादन के दौरान कोटिंग की गुणवत्ता में अंतर आने पर आपने क्या किया।"},
+      "checklist": [
+        {"en": "Describe the defect and how you identified affected material.", "hi": "दोष और प्रभावित सामग्री की पहचान कैसे की, बताइए।"},
+        {"en": "Describe who you informed and what happened next.", "hi": "बताइए कि आपने किसे सूचित किया और उसके बाद क्या हुआ।"}
+      ]
+    }
+  ]
+}

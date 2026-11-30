@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "revision": 1,
+  "id": "packaging-operator",
+  "title": {"en": "Packaging operations sample", "hi": "पैकेजिंग संचालन अभ्यास नमूना"},
+  "questions": [
+    {
+      "id": "shift-handover",
+      "skill": {"en": "Shift handover", "hi": "शिफ्ट हैंडओवर"},
+      "prompt": {"en": "How do you hand over an unresolved production issue to the next shift?", "hi": "उत्पादन की अनसुलझी समस्या के बारे में अगली शिफ्ट को कैसे बताते हैं?"},
+      "checklist": [
+        {"en": "State the issue, what was checked and the current status.", "hi": "समस्या, की गई जाँच और वर्तमान स्थिति बताइए।"},
+        {"en": "Explain who owns the next action.", "hi": "बताइए कि अगली कार्रवाई की जिम्मेदारी किसकी है।"}
+      ]
+    }
+  ]
+}

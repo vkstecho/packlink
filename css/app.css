@@ -127,6 +127,16 @@ nav.tabs button.on::before{content:"";position:absolute;top:0;width:34px;height:
 .job-skills{display:flex;flex-wrap:wrap;gap:5px;margin:8px 0 2px}
 .job-skills .skill-chip{display:inline-block;background:#e8f5ef;color:var(--pine);font-size:11px;font-weight:700;border-radius:12px;padding:2px 9px}
 [data-theme="dark"] .job-skills .skill-chip{background:#1a3d2e;color:#8fd6b0}
+.job-application p{margin:8px 0 12px;overflow-wrap:anywhere}
+.job-application h4{margin:18px 0 8px}
+.job-application-role{color:var(--muted)}
+.job-requirements{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 12px;margin:14px 0}
+.job-requirements dt{font-weight:700}
+.job-requirements dd{margin:0;overflow-wrap:anywhere}
+.job-instructions{white-space:pre-wrap}
+.job-resume-required{display:flex;align-items:center;gap:8px;margin:8px 0 14px}
+#jaChannel{text-decoration:none}
+#resumeApplicationBack{margin:0 0 12px}
 .job-urgent{display:inline-block;background:#fee2e2;color:#b91c1c;font-size:11px;font-weight:800;border-radius:6px;padding:1px 7px;margin-left:6px;vertical-align:middle}
 [data-theme="dark"] .job-urgent{background:#3f1a1a;color:#fca5a5}
 .job-kind{display:inline-block;font-size:11px;font-weight:800;border-radius:6px;padding:1px 7px;margin-left:6px;vertical-align:middle}
@@ -727,3 +737,19 @@ body.dark .wv-box{background:#1a2e26}
 }
 body.dark .m-select{background-color:#1a2e26;border-color:rgba(255,255,255,.12);color:#e8f0ec}
 body.dark .m-active-filters .m-tag{background:rgba(242,169,0,.12);color:#f2a900;border-color:rgba(242,169,0,.3)}
+
+#practicePane{flex:1;min-height:0;padding:12px}
+.practice-card{width:100%;max-width:680px;margin:0 auto;padding:16px;border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--text)}
+.practice-card h2,.practice-card h3,.practice-card h4{margin:0 0 10px}
+.practice-card p{margin:0 0 12px;overflow-wrap:anywhere}
+.practice-label,.practice-bilingual>[lang="en"]{color:var(--muted)}
+.practice-bilingual>span{display:block}
+.practice-card fieldset{border:1px solid var(--line);border-radius:8px;padding:8px 12px;margin:12px 0;min-width:0}
+.practice-check{display:flex;align-items:flex-start;gap:8px;margin:7px 0}
+.practice-actions{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.practice-card audio{max-width:100%;width:100%;margin-bottom:8px}
+.practice-card details{margin:12px 0}
+.practice-card summary{cursor:pointer}
+.practice-demo{display:block;overflow:auto;height:auto;min-height:100vh}
+.practice-demo>header{display:block;padding:16px}
+.practice-demo>main{display:block;padding:12px}

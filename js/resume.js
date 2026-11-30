@@ -70,6 +70,30 @@ const defaultData = () => ({
 let data = defaultData();
 let step = 0;
 let meRef = null;
+let reachedPreview = false;
+
+export function resetResume() {
+  data = defaultData();
+  step = 0;
+  meRef = null;
+  reachedPreview = false;
+  $("#resumeRoot")?.replaceChildren();
+}
+
+export function hasResumePreview(memberId) {
+  return meRef?.id === memberId && reachedPreview
+    && !!(data.fullName && resolveHeadline() && data.email)
+    && data.experience.some((job) => job.company || resolveTitle(job));
+}
+
+export function saveResumeEdits(memberId) {
+  if (meRef?.id === memberId && $("#resNext")) collectCurrentStep();
+}
+
+export function openResumePreview(memberId) {
+  if (!hasResumePreview(memberId)) return;
+  downloadResume();
+}
 
 function optLabel(v) {
   if (v && typeof v === "object") return v.label || "";
@@ -98,6 +122,7 @@ function isOther(v) {
 }
 
 export async function initResume(me) {
+  if (me?.id !== meRef?.id) resetResume();
   meRef = me;
   const root = $("#resumeRoot");
   if (root) root.innerHTML = `<div class="empty">Loading easy resume form…</div>`;
@@ -110,6 +135,7 @@ export async function initResume(me) {
     toast("Failed to load resume form");
     return;
   }
+  if (meRef !== me) return;
 
   if (me) {
     data.fullName = data.fullName || me.name || "";
@@ -586,6 +612,7 @@ function bindStepEvents() {
     if (!validateStep()) return;
     if (step < STEPS.length - 1) {
       step++;
+      if (step === STEPS.length - 1) reachedPreview = true;
       render();
       $("#resumeRoot")?.closest(".scroll")?.scrollTo?.({ top: 0 });
     } else {

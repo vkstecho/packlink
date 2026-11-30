@@ -1,0 +1,362 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { after, before, test } from "node:test";
+import { chromium } from "playwright-core";
+import { initializeTestEnvironment } from "@firebase/rules-unit-testing";
+import { collection, doc, getDoc, getDocs, query, setDoc, Timestamp, where } from "firebase/firestore";
+
+const projectId = "demo-packlink";
+const manualPreview = process.env.PACKLINK_MANUAL_PREVIEW === "1";
+const phone = "+15550001011";
+const recruiter = "+15550001012";
+const testOrigin = "http://127.0.0.1:5000";
+const authPort = "http://127.0.0.1:9099";
+let env, browser, page, db;
+const errors = [];
+
+before(async () => {
+  env = await initializeTestEnvironment({ projectId, firestore: { host: "127.0.0.1", port: 8080 } });
+  await env.clearFirestore();
+  await env.withSecurityRulesDisabled(async (context) => {
+    const admin = context.firestore();
+    const base = { postedBy: recruiter, company: "Example Film", createdAt: Timestamp.now() };
+    await Promise.all([
+      setDoc(doc(admin, "members", phone), { active: true, role: "member", name: "Test Candidate", designation: "Operator", company: "Example Film" }),
+      setDoc(doc(admin, "jobs", "flow-legacy"), { ...base, title: "Legacy Metallizer Operator", minQualification: "ITI", experience: "3 years", skills: "Vacuum recovery, roll change", contact: recruiter, interested: [recruiter] }),
+      setDoc(doc(admin, "jobs", "flow-no-contact"), { ...base, title: "No contact fixture", jobKind: "hiring" }),
+      setDoc(doc(admin, "jobs", "flow-wa"), { ...base, title: "WhatsApp fixture", jobKind: "hiring", application: { channel: "whatsapp", destination: recruiter, instructions: "Mention the shift", resumeRequired: false } }),
+      setDoc(doc(admin, "jobs", "flow-opening"), { ...base, title: "Opening practice fixture", jobKind: "hiring", interested: [phone] }),
+      setDoc(doc(admin, "jobs", "flow-opening", "practiceContent", "questions"), {
+        schemaVersion: 1, revision: 2, id: "opening-fixture",
+        title: { en: "Opening set fixture", hi: "विशिष्ट नौकरी के सवाल" },
+        questions: [{
+          id: "opening-question", skill: { en: "Shift handover", hi: "शिफ्ट हैंडओवर" },
+          prompt: { en: "How would you brief this shift team?", hi: "इस शिफ्ट टीम को कैसे जानकारी देंगे?" },
+          training: { en: "Practise a short handover.", hi: "संक्षिप्त हैंडओवर का अभ्यास करें।" },
+          audio: { en: "https://audio.example.invalid/opening.mp3" },
+          checklist: [{ en: "Name the next action.", hi: "अगली कार्रवाई बताइए।" }]
+        }]
+      }),
+      setDoc(doc(admin, "jobs", "flow-seeking"), { ...base, title: "Seeking fixture", jobKind: "seeking" }),
+    ]);
+  });
+  db = env.authenticatedContext(phone, { phone_number: phone }).firestore();
+  browser = await chromium.launch({ executablePath: "/usr/bin/chromium", headless: !manualPreview, args: ["--no-sandbox", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] });
+  const context = await browser.newContext({ serviceWorkers: "block", acceptDownloads: true });
+  const localOrigins = new Set([testOrigin, authPort, "http://127.0.0.1:8080"]);
+  await context.route("**/*", (route) => localOrigins.has(new URL(route.request().url()).origin)
+    ? route.continue() : route.abort());
+  await context.route("https://www.gstatic.com/firebasejs/10.12.2/*", async (route) => {
+    const name = new URL(route.request().url()).pathname.split("/").pop();
+    await route.fulfill({ path: new URL(`./node_modules/firebase/${name}`, import.meta.url).pathname, contentType: "application/javascript",
+      headers: { "access-control-allow-origin": "*" } });
+  });
+  await context.route("https://cdn.sheetjs.com/**", (route) => route.abort());
+  await context.route(/\/js\/app\.js\?v=/, async (route) => {
+    const app = (await readFile("/workspace/packlink/js/app.js", "utf8"))
+      .replace("getAuth, onAuthStateChanged", "getAuth, connectAuthEmulator, onAuthStateChanged")
+      .replace("import { initializeFirestore,", "import { connectFirestoreEmulator, initializeFirestore,")
+      .replace("initializeApp(firebaseConfig)", 'initializeApp({ ...firebaseConfig, projectId: "demo-packlink" })')
+      .replace('auth.languageCode = "en";', `auth.languageCode = "en"; connectAuthEmulator(auth, "${authPort}", { disableWarnings: true }); window.testAuth = auth;`)
+      .replace("const storage = getStorage(app);", 'connectFirestoreEmulator(db, "127.0.0.1", 8080); const storage = getStorage(app);');
+    await route.fulfill({ body: app, contentType: "application/javascript" });
+  });
+  await context.addInitScript((candidate) => {
+    localStorage.setItem(`packlink_details_ok_${candidate}`, "1");
+    sessionStorage.setItem("pl_landed_members", "1");
+  }, phone);
+  page = await context.newPage();
+  page.setDefaultTimeout(7000);
+  page.on("pageerror", (error) => errors.push(error));
+  await page.goto(testOrigin);
+  await page.waitForFunction(() => window.testAuth != null);
+  await page.locator("#ldLoginHero").click();
+  await page.locator("#phone").fill("123");
+  await page.locator("#sendOtp").click();
+  assert.match(await page.locator("#loginErr").innerText(), /10-digit/);
+  const sessionInfo = await page.evaluate(async (candidate) => {
+    const response = await fetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:sendVerificationCode?key=fake-key", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ phoneNumber: candidate })
+    });
+    const payload = await response.json();
+    if (!response.ok) throw new Error(JSON.stringify(payload));
+    return payload.sessionInfo;
+  }, phone);
+  const { verificationCodes } = await (await fetch(`${authPort}/emulator/v1/projects/${projectId}/verificationCodes`)).json();
+  const code = verificationCodes.find((entry) => entry.sessionInfo === sessionInfo).code;
+  await page.evaluate(async ({ sessionInfo, code }) => {
+    const { PhoneAuthProvider, signInWithCredential } = await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js");
+    await signInWithCredential(window.testAuth, PhoneAuthProvider.credential(sessionInfo, code));
+  }, { sessionInfo, code });
+  if (await page.locator("#wvSkip").isVisible()) await page.locator("#wvSkip").click();
+  await page.locator("#tabs button[data-p=jobs]").click();
+}, { timeout: 25_000 });
+after(async () => {
+  await browser?.close();
+  await env?.cleanup();
+  assert.deepEqual(errors, []);
+});
+
+const click = (id) => page.locator(`#${id}`).click();
+const job = (title) => page.locator("#jList .job").filter({ hasText: title });
+const choose = async (title) => {
+  await job(title).locator("[data-interest]").click();
+  await page.locator(".job-application-role").filter({ hasText: title }).waitFor();
+};
+const assertStatus = async (text) => page.locator("#jaStatus").filter({ hasText: text }).waitFor();
+
+test("legacy card contacts, readiness, sample, repeated taps and explicit sent confirmation", async () => {
+  const title = "Legacy Metallizer Operator";
+  const card = job(title);
+  assert.equal(await card.getByRole("link", { name: "Call" }).getAttribute("href"), `tel:${recruiter}`);
+  assert.equal(await card.getByRole("link", { name: "WhatsApp" }).getAttribute("href"), `https://wa.me/${recruiter.slice(1)}`);
+  const interest = card.locator("[data-interest]");
+  await interest.evaluate((button) => { button.click(); button.click(); });
+  const readiness = page.locator(".job-requirements");
+  await readiness.waitFor();
+  const details = await readiness.innerText();
+  for (const text of ["ITI", "3 years", "Vacuum recovery", "No résumé ready"]) assert.ok(details.includes(text));
+  await click("jaPractice");
+  await page.getByText("Metallizer Operator sample", { exact: true }).waitFor();
+  await click("practiceApply");
+  await assertStatus("Draft opened");
+  const ref = doc(db, "jobs", "flow-legacy", "applications", phone);
+  const first = (await getDoc(ref)).data();
+  assert.ok(first.draftOpenedAt);
+  assert.equal(first.sentAt, undefined);
+  await page.locator("#jaMessage").fill("Edited applicant message & details");
+  const wa = new URL(await page.locator("#jaChannel").getAttribute("href"));
+  assert.equal(wa.pathname, `/${recruiter.slice(1)}`);
+  assert.equal(wa.searchParams.get("text"), "Edited applicant message & details");
+  await click("jaClose");
+  await choose(title);
+  await click("jaReady");
+  await assertStatus("Draft opened");
+  assert.equal((await getDoc(ref)).data().draftOpenedAt.toMillis(), first.draftOpenedAt.toMillis());
+  assert.deepEqual((await getDoc(doc(db, "jobs", "flow-legacy"))).data().interested, [recruiter, phone]);
+  await click("jaSent");
+  await click("cNo");
+  await assertStatus("Draft opened");
+  await click("jaSent");
+  await click("cOk");
+  await assertStatus("Application sent");
+  assert.ok((await getDoc(ref)).data().sentAt);
+  await click("jaClose");
+  await choose(title);
+  await click("jaReady");
+  await assertStatus("Application sent");
+  await click("jaClose");
+});
+
+test("missing application contact and seeking posts remain usable", async () => {
+  await choose("No contact fixture");
+  await click("jaReady");
+  await assertStatus("Draft opened");
+  await page.getByText("No application contact is available", { exact: false }).waitFor();
+  assert.equal(await page.locator("#jaChannel").count(), 0);
+  assert.equal(await page.locator("#jaChoosePdf").count(), 1);
+  await click("jaClose");
+  const seeking = job("Seeking fixture").locator("[data-interest]");
+  await seeking.click();
+  await seeking.filter({ hasText: "✓ Interested" }).waitFor();
+  assert.equal(await page.locator("#scrim.on").count(), 0);
+  await seeking.click();
+  await seeking.filter({ hasText: "I’m interested" }).waitFor();
+});
+
+test("recruiter form, email draft, existing résumé export, PDF choice and download fallback", async () => {
+  await click("postJob");
+  await page.locator("#jT").fill("Email form fixture");
+  await page.locator("#jChannel").selectOption("email");
+  await page.locator("#jDestination").fill("jobs+pack@example.com");
+  await page.locator("#jInstructions").fill("Include the shift");
+  await page.locator("#jResumeRequired").check();
+  await click("jGo");
+  await page.getByText("Create a job poster?", { exact: true }).waitFor();
+  await click("cNo");
+  await choose("Email form fixture");
+  await click("jaReady");
+  await assertStatus("Draft opened");
+  await page.getByText("Include the shift", { exact: false }).waitFor();
+  assert.match(await page.locator(".job-application").innerText(), /required by recruiter/);
+  await page.locator("#jaSubject").fill("Operator & trainee");
+  await page.locator("#jaMessage").fill("Hello recruiter\nSee attachment.");
+  const mail = await page.locator("#jaChannel").getAttribute("href");
+  assert.match(mail, /^mailto:jobs%2Bpack@example\.com\?/);
+  const fields = new URL(mail).searchParams;
+  assert.equal(fields.get("subject"), "Operator & trainee");
+  assert.equal(fields.get("body"), "Hello recruiter\nSee attachment.");
+  await click("jaEditResume");
+  await click("resNext");
+  await page.locator("#rEmail").fill("candidate@example.com");
+  if (await page.locator("#rHeadlineOther").isVisible()) await page.locator("#rHeadlineOther").fill("Metallizer Operator");
+  await click("resNext");
+  await page.locator('input[data-ex=company]').first().fill("Example Film");
+  for (let i = 0; i < 3; i++) await click("resNext");
+  await page.locator("#resumePrintArea").waitFor();
+  await click("resumeApplicationBack");
+  const popupPromise = page.waitForEvent("popup");
+  await click("jaBuilderPreview");
+  const popup = await popupPromise;
+  await popup.getByText("Print / Save as PDF").waitFor();
+  assert.match(await popup.locator(".rv-name").innerText(), /Test Candidate/);
+  const pdf = await popup.pdf();
+  await popup.close();
+  assert.equal(pdf.subarray(0, 5).toString(), "%PDF-");
+  const fileInput = page.locator("#jaPdf");
+  await fileInput.setInputFiles({ name: "spoof.pdf", mimeType: "application/pdf", buffer: Buffer.from("<html>fake</html>") });
+  await page.getByText("Choose a valid PDF file.").waitFor();
+  await fileInput.setInputFiles({ name: "Candidate.pdf", mimeType: "application/pdf", buffer: pdf });
+  await page.getByText("Candidate.pdf", { exact: true }).waitFor();
+  for (const id of ["jaSharePdf", "jaDownloadPdf"]) {
+    const downloadPromise = page.waitForEvent("download");
+    await click(id);
+    const download = await downloadPromise;
+    assert.equal(download.suggestedFilename(), "Candidate.pdf");
+    assert.deepEqual(await readFile(await download.path()), pdf);
+  }
+  await page.locator("#jaPdf").setInputFiles({ name: "Updated.pdf", mimeType: "application/pdf", buffer: pdf });
+  await page.getByText("Updated.pdf", { exact: true }).waitFor();
+  await click("jaClose");
+  const saved = await getDocs(query(collection(db, "jobs"), where("title", "==", "Email form fixture")));
+  assert.equal(saved.docs[0].data().application.resumeRequired, true);
+});
+
+test("configured WhatsApp and external links keep the draft open for manual send", async () => {
+  await choose("WhatsApp fixture");
+  await click("jaReady");
+  const wa = await page.locator("#jaChannel").getAttribute("href");
+  assert.ok(wa.startsWith(`https://wa.me/${recruiter.slice(1)}?text=`));
+  await click("jaClose");
+  await click("postJob");
+  await page.locator("#jT").fill("External form fixture");
+  await page.locator("#jChannel").selectOption("link");
+  await page.locator("#jDestination").fill("javascript:alert(1)");
+  await click("jGo");
+  await page.getByText("Enter a valid application destination.").waitFor();
+  await page.locator("#jDestination").fill("https://example.com/apply?q=operator");
+  await click("jGo");
+  await page.getByText("Create a job poster?", { exact: true }).waitFor();
+  await click("cNo");
+  await choose("External form fixture");
+  await click("jaReady");
+  await assertStatus("Draft opened");
+  assert.equal(await page.locator("#jaChannel").getAttribute("href"), "https://example.com/apply?q=operator");
+  assert.equal(await page.locator("#jaChannel").getAttribute("target"), "_blank");
+  await click("jaClose");
+  assert.equal(page.url(), `${testOrigin}/`);
+});
+
+test("opening-specific questions restore private progress and Apply opens that exact job", async () => {
+  await choose("Opening practice fixture");
+  await click("jaPractice");
+  await page.getByText("Opening-specific practice · Private").waitFor();
+  assert.match(await page.locator("#practiceQuestion").innerText(), /इस शिफ्ट टीम/);
+  assert.match(await page.locator("#practiceQuestion").innerText(), /this shift team/);
+  await page.getByText("Skill training", { exact: false }).click();
+  await page.getByText("Practise a short handover.").waitFor();
+
+  let audioRequests = 0;
+  await page.route("https://audio.example.invalid/opening.mp3", (route) => {
+    audioRequests++;
+    return route.abort();
+  });
+  assert.equal(audioRequests, 0);
+  await page.locator('[data-listen="en"]').click();
+  await page.waitForFunction(() => document.querySelector("#practicePromptAudio").src.endsWith("opening.mp3"));
+  await page.getByText("English voice unavailable.", { exact: false }).waitFor();
+  assert.equal(audioRequests, 1);
+  await page.evaluate(() => {
+    Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
+      configurable: true,
+      value: () => Promise.reject(new DOMException("Test denial", "NotAllowedError"))
+    });
+    Object.defineProperty(window.speechSynthesis, "getVoices", { configurable: true, value: () => [] });
+  });
+  await click("practiceRecord");
+  await page.getByText("Microphone unavailable or denied.", { exact: false }).waitFor();
+  await page.locator('[data-listen="hi"]').click();
+  await page.getByText("Hindi voice unavailable.", { exact: false }).waitFor();
+  await page.evaluate(() => {
+    delete navigator.mediaDevices.getUserMedia;
+    delete window.speechSynthesis.getVoices;
+  });
+  await page.locator("#practiceReply").fill("Private shift handover");
+  await page.locator("[data-check]").first().check();
+  await click("practiceSave");
+  await page.getByText("Saved privately").waitFor();
+  await page.locator('#tabs button[data-p=jobs]').click();
+  await choose("Opening practice fixture");
+  await click("jaPractice");
+  await page.getByText("Opening-specific practice · Private").waitFor();
+  assert.equal(await page.locator("#practiceReply").inputValue(), "Private shift handover");
+  assert.equal(await page.locator("[data-check]").first().isChecked(), true);
+  await click("practiceRecord");
+  await page.getByText("Recording…", { exact: true }).waitFor();
+  // The fake audio stream needs a short capture window before emitting a chunk.
+  await page.waitForTimeout(500);
+  await click("practiceRecord");
+  await page.getByText("Recording saved on this device.").waitFor();
+  await page.locator("#practiceReplay").waitFor();
+  await page.locator('#tabs button[data-p=jobs]').click();
+  await choose("Opening practice fixture");
+  await click("jaPractice");
+  await page.locator("#practiceReplay").waitFor();
+  assert.match(await page.locator("#practiceReplay").getAttribute("src"), /^blob:/);
+  await click("practiceApply");
+  await assertStatus("Draft opened");
+  assert.match(await page.locator(".job-application-role").innerText(), /Opening practice fixture/);
+  assert.ok((await getDoc(doc(db, "jobs", "flow-opening", "applications", phone))).data().draftOpenedAt);
+  await click("jaClose");
+});
+
+test("bundled role questions reopen from validated cache with the browser offline", async () => {
+  await choose("Legacy Metallizer Operator");
+  await click("jaPractice");
+  await page.getByText("Role practice · Private").waitFor();
+  await page.locator('#tabs button[data-p=jobs]').click();
+  const context = page.context();
+  await context.setOffline(true);
+  try {
+    await choose("Legacy Metallizer Operator");
+    await click("jaPractice");
+    await page.getByText("Metallizer Operator sample", { exact: true }).waitFor();
+    await click("practiceNext");
+    await page.getByText("Question 2 of 3", { exact: false }).waitFor();
+  } finally {
+    await context.setOffline(false);
+    await page.locator('#tabs button[data-p=jobs]').click();
+  }
+});
+
+test("signed-out demo has three questions and makes no Firebase or private-data requests", async () => {
+  const context = await browser.newContext({ serviceWorkers: "block" });
+  const demo = await context.newPage();
+  const requests = [];
+  demo.on("request", (request) => requests.push(request.url()));
+  try {
+    await demo.goto(testOrigin + "/practice-demo.html");
+    await demo.getByText("Free demo · 3 questions").waitFor();
+    for (let number = 1; number <= 3; number++) {
+      await demo.getByText(`Question ${number} of 3`, { exact: false }).waitFor();
+      assert.equal(await demo.locator('#practiceQuestion [lang="hi"]').count(), 1);
+      if (number < 3) await demo.locator("#practiceNext").click();
+    }
+    assert.equal(await demo.locator("#practiceNext").isDisabled(), true);
+    for (const selector of ["#practiceApply", "#page-members", "#dmPane", "#jList"]) {
+      assert.equal(await demo.locator(selector).count(), 0);
+    }
+    assert.ok(requests.every((url) => url.startsWith(testOrigin)));
+    assert.ok(requests.every((url) => !/firebase|app\.js|\/jobs\//.test(url)));
+  } finally {
+    await context.close();
+  }
+});
+
+test("interactive emulator preview", { skip: !manualPreview, timeout: 0 }, async () => {
+  await choose("Opening practice fixture");
+  await click("jaPractice");
+  await page.getByText("Opening-specific practice · Private").waitFor();
+  console.log("Local demo account is signed in. Close the Chromium window to finish.");
+  await new Promise((resolve) => page.once("close", resolve));
+});

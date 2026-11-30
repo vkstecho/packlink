@@ -4,13 +4,17 @@ import { getAuth, onAuthStateChanged, RecaptchaVerifier, signInWithPhoneNumber, 
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot,
-  query, where, orderBy, limit, startAfter, serverTimestamp, writeBatch }
+  query, where, orderBy, limit, startAfter, startAt, endAt, documentId, serverTimestamp, writeBatch, arrayUnion, arrayRemove, runTransaction }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { getStorage, ref as sref, uploadBytes, getDownloadURL }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js";
 
-import { firebaseConfig, SUPER_ADMIN, WA_CONTACT } from "./config.js";
+import { firebaseConfig, SUPER_ADMIN, WA_CONTACT, practiceContentBaseUrl } from "./config.js";
 import { $, $$, esc, linkify, colors, colorOf, initial, toast, sheet, closeSheet, confirmSheet, fmtTime, shrink } from "./utils.js";
+import { applicationDestination, jobSkills, openJobApplication } from "./job-application.js";
+import { initResume, resetResume } from "./resume.js";
+import { loadRoleSet, roleKey, validatePracticeSet } from "./practice-content.js";
+import { showInterviewPractice } from "./interview-practice.js";
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app); auth.languageCode = "en";
@@ -382,7 +386,7 @@ if (document.readyState === "loading") {
 }
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("/sw.js?v=3").then((reg) => {
+    navigator.serviceWorker.register("/sw.js?v=5").then((reg) => {
       try { reg.update(); } catch (_) {}
     }).catch(() => {});
   });
@@ -788,6 +792,7 @@ async function maybeShowAppLock(phone) {
     return false;
   }
   if (isUnlocked()) return false;
+  clearJobPractice();
   $("#app")?.classList.add("hide");
   $("#login")?.classList.add("hide");
   $("#landing")?.classList.add("hide");
@@ -1104,6 +1109,17 @@ function showPending(phone) {
 }
 function teardown() {
   unsubs.forEach((u) => u()); unsubs = []; booted = false; me = null; membersStarted = false;
+  jobApplicationRun++;
+  clearJobPractice();
+  setChatMode("group");
+  if ($(".job-application")) {
+    closeSheet();
+    $("#sheet").replaceChildren();
+  }
+  const resumeBack = $("#resumeApplicationBack");
+  resumeBack?.classList.add("hide");
+  if (resumeBack) resumeBack.onclick = null;
+  resetResume();
   $("#chatList").innerHTML = ""; nodes.clear(); jobsData = [];
   firstLoad = true; oldestSnap = null; hasMore = true; unread = 0; setBadge();
   if ($("#cSearch")) $("#cSearch").value = "";
@@ -1128,6 +1144,7 @@ $("#logout").onclick = () => {
       "Lock",
       () => {
         setUnlocked(false);
+        clearJobPractice();
         $("#app")?.classList.add("hide");
         $("#login")?.classList.add("hide");
         $("#landing")?.classList.add("hide");
@@ -1337,6 +1354,7 @@ const titles = { chat: "Chats", members: "Members", jobs: "Jobs", resume: "Resum
 let curPage = "chat";
 function goToPage(p) {
   if (!p || !titles[p]) return;
+  if (p !== "chat" && chatMode === "practice") clearJobPractice();
   curPage = p;
   $$("#tabs button").forEach((x) => x.classList.toggle("on", x.dataset.p === p));
   $$(".page").forEach((x) => x.classList.toggle("on", x.id === "page-" + p));
@@ -1345,7 +1363,7 @@ function goToPage(p) {
   if (p === "members" || p === "admin") startMembers();
   if (p === "admin") startPending();
   if (p === "profile") refreshNotifBtn();
-  if (p === "resume") loadResume();
+  if (p === "resume") void initResume(me);
 }
 $("#tabs").addEventListener("click", (e) => {
   const b = e.target.closest("button"); if (!b) return; const p = b.dataset.p;
@@ -1620,7 +1638,61 @@ let dmThreads = [];
 let dmUnsub = null;
 let activeDmThreadId = null;
 let dmMsgUnsub = null;
-let chatMode = "group"; // group | dm
+let chatMode = "group";
+let disposeJobPractice;
+let practiceRun = 0;
+
+function clearJobPractice() {
+  practiceRun++;
+  disposeJobPractice?.();
+  disposeJobPractice = undefined;
+  $("#practicePane").textContent = "Open a hiring job and choose I need practice.";
+}
+
+async function openJobPractice(job, candidate, isCurrent, apply) {
+  if (!isCurrent()) return;
+  goToPage("chat");
+  setChatMode("practice");
+  clearJobPractice();
+  const run = practiceRun;
+  const current = () => isCurrent() && run === practiceRun;
+  const root = $("#practicePane");
+  root.textContent = "Loading interview practice…";
+  let set;
+  try {
+    const opening = await getDoc(doc(db, "jobs", job.id, "practiceContent", "questions"));
+    set = validatePracticeSet(opening.data());
+  } catch { /* An unavailable opening set can fall back to role practice. */ }
+  const kind = set ? "opening" : "role";
+  set ||= await loadRoleSet(roleKey(job), practiceContentBaseUrl);
+  if (!current()) return;
+  if (!set) {
+    root.textContent = "Questions are unavailable. Reopen practice when connected.";
+    return;
+  }
+
+  const progress = collection(db, "jobs", job.id, "practiceProgress", candidate.id, "answers");
+  const prefix = `${kind}_${set.id}_${set.revision}_`;
+  const answers = new Map();
+  let progressUnavailable = false;
+  try {
+    const snapshots = await getDocs(query(progress, orderBy(documentId()), startAt(prefix), endAt(prefix + "\uf8ff")));
+    const savedAnswers = new Map(snapshots.docs.map((item) => [item.id, item.data()]));
+    for (const question of set.questions) {
+      const saved = savedAnswers.get(prefix + question.id);
+      if (saved) answers.set(question.id, saved);
+    }
+  } catch { progressUnavailable = true; }
+  if (!current()) return;
+  disposeJobPractice = showInterviewPractice(root, {
+    set, kind, job, owner: candidate.id, answers,
+    saveAnswer: (questionId, answer) => setDoc(doc(progress, prefix + questionId), {
+      ...answer, updatedAt: serverTimestamp()
+    }),
+    apply
+  });
+  if (progressUnavailable) $("#practiceSaveStatus").textContent = "Existing answers could not be loaded.";
+}
 
 function dmThreadId(a, b) {
   // Avoid "+" in doc ids; keep deterministic sorted key
@@ -1630,18 +1702,17 @@ function otherParticipant(t) {
   return (t.participants || []).find((p) => p !== me?.id) || "";
 }
 function setChatMode(mode) {
+  if (chatMode === "practice" && mode !== "practice") clearJobPractice();
   chatMode = mode;
   $$("#chatModeFilters .chip").forEach((c) => c.classList.toggle("on", c.dataset.chatMode === mode));
   const group = $("#groupChatPane");
   const dm = $("#dmPane");
-  if (mode === "group") {
-    group?.classList.remove("hide");
-    if (group) group.style.display = "flex";
-    dm?.classList.add("hide");
-  } else {
-    group?.classList.add("hide");
-    dm?.classList.remove("hide");
-    if (dm) dm.style.display = "flex";
+  group?.classList.toggle("hide", mode !== "group");
+  dm?.classList.toggle("hide", mode !== "dm");
+  $("#practicePane").classList.toggle("hide", mode !== "practice");
+  if (mode === "practice" && !$("#practicePane").textContent) clearJobPractice();
+  if (mode === "dm") {
+    dm.style.display = "flex";
     showDmList();
     renderDmLists();
   }
@@ -2700,8 +2771,11 @@ $("#xlDownload")?.addEventListener("click", async () => {
 
 /* ==================== JOBS ==================== */
 let jobsData = [], jobFilter = "all";
+let jobApplicationRun = 0;
+const savingJobInterests = new Set();
+const jobInterestKey = (candidateId, jobId) => JSON.stringify([candidateId, jobId]);
 function startJobs() {
-  unsubs.push(onSnapshot(query(collection(db, "jobs"), orderBy("createdAt", "desc"), limit(100)), (s) => { jobsData = s.docs.map((d) => ({ id: d.id, ...d.data() })); renderJobs(); }));
+  unsubs.push(onSnapshot(query(collection(db, "jobs"), orderBy("createdAt", "desc"), limit(100)), (s) => { jobsData = s.docs.map((d) => ({ ...d.data(), id: d.id })); renderJobs(); }));
 }
 function countRecentJobs() {
   const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
@@ -2752,9 +2826,11 @@ function renderJobs() {
     return true;
   });
   $("#jList").innerHTML = arr.length ? arr.map((j) => {
-    const interested = (j.interested || []).includes(me?.id);
-    const icount = (j.interested || []).length;
-    const skills = Array.isArray(j.skills) ? j.skills : (j.skills ? String(j.skills).split(",").map((s) => s.trim()).filter(Boolean) : []);
+    const interest = new Set(Array.isArray(j.interested) ? j.interested : []);
+    const interested = interest.has(me?.id);
+    const saving = savingJobInterests.has(jobInterestKey(me?.id, j.id));
+    const icount = interest.size;
+    const skills = jobSkills(j);
     const skillHtml = skills.length
       ? `<div class="job-skills">${skills.map((s) => `<span class="skill-chip">${esc(s)}</span>`).join("")}</div>`
       : "";
@@ -2772,9 +2848,9 @@ function renderJobs() {
     ${skillHtml}${j.description ? `<div class="d">${linkify(j.description)}</div>` : ""}
     <div class="f"><span>Posted by ${esc(j.postedByName || j.postedBy)}${j.createdAt?.toMillis ? " · " + fmtTime(j.createdAt.toMillis()) : ""}${icount ? " · " + icount + " interested" : ""}</span></div>
     <div class="acts" style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">${j.contact ? `<a class="btn sm" style="text-decoration:none" href="tel:${esc(j.contact)}">Call</a><a class="btn sm amber" style="text-decoration:none" target="_blank" rel="noopener" href="https://wa.me/${esc(String(j.contact).replace(/\D/g, ""))}">WhatsApp</a>` : ""}
-    <button class="btn sm ${interested ? "amber" : "ghost"}" data-interest="${j.id}">${interested ? "✓ Interested" : "I'm interested"}</button>
-    <button class="btn sm ghost" data-poster="${j.id}">Make poster</button>
-    ${(j.postedBy === me?.id || isAdmin) ? `<button class="btn sm ghost" data-del="${j.id}">Delete</button>` : ""}</div></div>`;
+    <button class="btn sm ${interested ? "amber" : "ghost"}" data-interest="${esc(j.id)}" ${saving ? "disabled" : ""}>${interested ? (j.jobKind === "seeking" ? "✓ Interested" : "✓ Interested · Apply") : "I’m interested"}</button>
+    <button class="btn sm ghost" data-poster="${esc(j.id)}">Make poster</button>
+    ${(j.postedBy === me?.id || isAdmin) ? `<button class="btn sm ghost" data-del="${esc(j.id)}">Delete</button>` : ""}</div></div>`;
   }).join("") : (jobsData.length
     ? `<div class="empty">No jobs match your filters.<div class="empty-actions"><button type="button" class="btn sm ghost" id="jClearFilters">Clear filters</button></div></div>`
     : `<div class="empty">No jobs posted yet.<br><small>Hiring? Post the first opening for packaging professionals.</small><div class="empty-actions"><button type="button" class="btn sm" id="jEmptyPost">+ Post a job</button></div></div>`);
@@ -2805,12 +2881,57 @@ $("#jList").addEventListener("click", async (e) => {
     return;
   }
   const int = e.target.closest("[data-interest]");
-  if (int) {
-    const j = jobsData.find((x) => x.id === int.dataset.interest); if (!j) return;
-    const arr = [...(j.interested || [])];
-    const i = arr.indexOf(me.id);
-    if (i >= 0) arr.splice(i, 1); else arr.push(me.id);
-    try { await updateDoc(doc(db, "jobs", j.id), { interested: arr }); toast(i >= 0 ? "Removed interest" : "Marked interested"); } catch { toast("Could not update"); }
+  if (!int || !me) return;
+  const job = jobsData.find((item) => item.id === int.dataset.interest);
+  if (!job) return;
+  const candidate = me;
+  const pendingKey = jobInterestKey(candidate.id, job.id);
+  if (savingJobInterests.has(pendingKey)) return;
+  const seeking = job.jobKind === "seeking";
+  const removeInterest = seeking && Array.isArray(job.interested) && job.interested.includes(candidate.id);
+  const run = seeking ? jobApplicationRun : ++jobApplicationRun;
+  const isCurrent = () => me?.id === candidate.id && run === jobApplicationRun;
+  savingJobInterests.add(pendingKey);
+  int.disabled = true;
+  try {
+    if (seeking || !Array.isArray(job.interested) || !job.interested.includes(candidate.id)) {
+      await updateDoc(doc(db, "jobs", job.id), {
+        interested: removeInterest ? arrayRemove(candidate.id) : arrayUnion(candidate.id)
+      });
+    }
+    if (!isCurrent()) return;
+    if (seeking) {
+      toast(removeInterest ? "Removed interest" : "Marked interested");
+      return;
+    }
+    const application = doc(db, "jobs", job.id, "applications", candidate.id);
+    openJobApplication(job, candidate, {
+      isCurrent,
+      goToPage,
+      openPractice: (apply) => openJobPractice(job, candidate, isCurrent, apply),
+      openDraft: () => runTransaction(db, async (transaction) => {
+        const opening = (await transaction.get(doc(db, "jobs", job.id))).data();
+        if (!opening || opening.jobKind === "seeking" || !opening.interested?.includes(candidate.id)) {
+          throw new Error("Opening is no longer available");
+        }
+        const snapshot = await transaction.get(application);
+        if (!snapshot.exists()) transaction.set(application, { draftOpenedAt: serverTimestamp() });
+        return !!snapshot.data()?.sentAt;
+      }),
+      confirmSent: () => runTransaction(db, async (transaction) => {
+        const snapshot = await transaction.get(application);
+        if (!snapshot.exists()) throw new Error("Application draft is missing");
+        if (!snapshot.data().sentAt) transaction.update(application, { sentAt: serverTimestamp() });
+      })
+    });
+  } catch {
+    if (isCurrent()) toast("Could not save your interest. Try again.");
+  } finally {
+    savingJobInterests.delete(pendingKey);
+    if (me?.id === candidate.id) {
+      const button = $(`#jList [data-interest="${CSS.escape(job.id)}"]`);
+      if (button) button.disabled = false;
+    }
   }
 });
 $("#postJob").onclick = () => {
@@ -2832,30 +2953,70 @@ $("#postJob").onclick = () => {
    <p style="margin:-6px 0 10px;font-size:12px;color:var(--muted)">Comma-separated. Helps match trained operators.</p>
    <div class="field"><label>Details</label><textarea id="jD" rows="4" maxlength="2000" placeholder="Shift, machine type, additional benefits…"></textarea></div>
    <div class="field"><label>Contact number</label><input id="jN" type="tel" value="${esc(me.id)}"></div>
+   <div id="jApplicationFields">
+     <div class="field"><label for="jChannel">Application channel</label><select id="jChannel">
+       <option value="">Use contact number</option>
+       <option value="whatsapp">WhatsApp</option>
+       <option value="email">Email</option>
+       <option value="link">External application link</option>
+     </select></div>
+     <div class="field hide" id="jDestinationField">
+       <label for="jDestination" id="jDestinationLabel">Application destination</label>
+       <input id="jDestination" maxlength="2048">
+     </div>
+     <div class="field"><label for="jInstructions">Application instructions</label>
+       <textarea id="jInstructions" rows="3" maxlength="2000"></textarea></div>
+     <label class="check-row job-resume-required"><input type="checkbox" id="jResumeRequired"> Résumé required</label>
+   </div>
    <label class="check-row" style="display:flex;align-items:flex-start;gap:10px;margin:10px 0 14px;cursor:pointer">
      <input type="checkbox" id="jUrgent" style="margin-top:3px">
      <span>Mark as urgent<br><small style="color:var(--muted);font-weight:400">e.g. urgently need trained metallizer operators</small></span>
    </label>
    <div class="acts"><button class="btn sm" id="jGo">Post</button><button class="btn sm ghost" id="jNo">Cancel</button></div>`);
   $("#jNo").onclick = closeSheet;
+  $("#jKind").onchange = () => $("#jApplicationFields").classList.toggle("hide", $("#jKind").value === "seeking");
+  $("#jChannel").onchange = () => {
+    const channel = $("#jChannel").value;
+    const input = $("#jDestination");
+    $("#jDestinationField").classList.toggle("hide", !channel);
+    $("#jDestinationLabel").textContent = { whatsapp: "WhatsApp number with country code", email: "Recruiter email", link: "HTTPS application link" }[channel] || "";
+    input.type = { whatsapp: "tel", email: "email", link: "url" }[channel] || "text";
+    input.value = "";
+  };
   $("#jGo").onclick = async () => {
     const title = $("#jT").value.trim(); if (!title) return toast("Enter a title");
     const jobKind = ($("#jKind")?.value || "hiring") === "seeking" ? "seeking" : "hiring";
     const skillsRaw = ($("#jSkills")?.value || "").trim();
     const skills = skillsRaw ? skillsRaw.split(",").map((s) => s.trim()).filter(Boolean) : [];
+    const channel = $("#jChannel").value;
+    const destination = applicationDestination(channel, $("#jDestination").value);
+    if (jobKind === "hiring" && channel && (!destination || destination.length > 2048)) {
+      $("#jDestination").focus();
+      return toast("Enter a valid application destination.");
+    }
+    const job = {
+      title, jobKind, skills,
+      company: $("#jC").value.trim(),
+      location: $("#jL").value.trim(),
+      experience: $("#jExp").value.trim(),
+      salary: $("#jSal").value.trim(),
+      minQualification: $("#jQual").value.trim(),
+      description: $("#jD").value.trim(),
+      contact: $("#jN").value.trim(),
+      urgent: $("#jUrgent").checked
+    };
+    if (jobKind === "hiring") {
+      job.application = {
+        channel, destination,
+        instructions: $("#jInstructions").value.trim(),
+        resumeRequired: $("#jResumeRequired").checked
+      };
+    }
+    const button = $("#jGo");
+    button.disabled = true;
     try {
       const ref = await addDoc(collection(db, "jobs"), {
-        title,
-        jobKind,
-        company: $("#jC").value.trim(),
-        location: $("#jL").value.trim(),
-        experience: ($("#jExp")?.value || "").trim(),
-        salary: ($("#jSal")?.value || "").trim(),
-        minQualification: ($("#jQual")?.value || "").trim(),
-        description: $("#jD").value.trim(),
-        contact: $("#jN").value.trim(),
-        skills,
-        urgent: !!$("#jUrgent")?.checked,
+        ...job,
         postedBy: me.id,
         postedByName: me.name || me.id,
         createdAt: serverTimestamp(),
@@ -2863,25 +3024,11 @@ $("#postJob").onclick = () => {
       });
       closeSheet();
       toast(jobKind === "seeking" ? "Seeking post published" : "Job posted");
-      // Offer poster immediately
-      const job = {
-        id: ref.id,
-        title,
-        jobKind,
-        company: ($("#jC")?.value || "").trim(),
-        location: ($("#jL")?.value || "").trim(),
-        experience: ($("#jExp")?.value || "").trim(),
-        salary: ($("#jSal")?.value || "").trim(),
-        minQualification: ($("#jQual")?.value || "").trim(),
-        description: ($("#jD")?.value || "").trim(),
-        contact: ($("#jN")?.value || "").trim(),
-        skills,
-        urgent: !!$("#jUrgent")?.checked
-      };
       setTimeout(() => {
-        confirmSheet("Create a job poster?", "Make a high-quality banner with 4 templates. Optional company logo upload.", "Make poster", () => openJobPosterStudio(job));
+        confirmSheet("Create a job poster?", "Make a high-quality banner with 4 templates. Optional company logo upload.", "Make poster", () => openJobPosterStudio({ ...job, id: ref.id }));
       }, 400);
     } catch { toast("Could not post job"); }
+    finally { button.disabled = false; }
   };
 };
 
@@ -3477,16 +3624,3 @@ $("#avIn").addEventListener("change", async (e) => {
     }
   }
 });
-
-/* ==================== RESUME (lazy) ==================== */
-let resumeMod = null;
-async function loadResume() {
-  try {
-    if (!resumeMod) resumeMod = await import("./resume.js");
-    resumeMod.initResume(me);
-  } catch (e) {
-    console.error(e);
-    toast("Could not load Resume builder");
-  }
-}
-
