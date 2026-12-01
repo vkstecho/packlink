@@ -122,24 +122,102 @@ service cloud.firestore {
     }
 
     // ---- job board ----
+    function validApplication(job) {
+      return !job.keys().hasAny(['application']) || (
+        job.application is map
+        && job.application.keys().hasAll(['channel', 'destination', 'instructions', 'resumeRequired'])
+        && job.application.keys().hasOnly(['channel', 'destination', 'instructions', 'resumeRequired'])
+        && job.application.destination is string
+        && job.application.destination.size() <= 2048
+        && job.application.instructions is string
+        && job.application.instructions.size() <= 2000
+        && job.application.resumeRequired is bool
+        && (
+          (job.application.channel == '' && job.application.destination == '')
+          || (job.application.channel == 'whatsapp' && job.application.destination.matches('^[+][1-9][0-9]{7,14}$'))
+          || (job.application.channel == 'email' && job.application.destination.matches('^[A-Za-z0-9._+%-]+@[A-Za-z0-9.-]+[.][A-Za-z]{2,}$'))
+          || (job.application.channel == 'link' && job.application.destination.matches('^https://[^ /?#]+[^ ]*$'))
+        )
+      );
+    }
+
+    function changesOwnInterest() {
+      let before = resource.data.get('interested', []);
+      let after = request.resource.data.get('interested', []);
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['interested'])
+        && after is list && before is list
+        && after.removeAll([phone()]) == before.removeAll([phone()])
+        && after.size() <= after.removeAll([phone()]).size() + 1
+        && (resource.data.get('jobKind', 'hiring') == 'seeking' || phone() in after);
+    }
+
+    function hiringApplicant(jobId) {
+      let job = get(/databases/$(database)/documents/jobs/$(jobId)).data;
+      return job.get('jobKind', 'hiring') != 'seeking' && phone() in job.get('interested', []);
+    }
+
     match /jobs/{jobId} {
       allow read: if isActiveMember();
 
       allow create: if isActiveMember()
         && request.resource.data.postedBy == phone()
-        && request.resource.data.keys().hasAll(['title', 'postedBy', 'createdAt']);
+        && request.resource.data.keys().hasAll(['title', 'postedBy', 'createdAt'])
+        && request.resource.data.get('interested', []) == []
+        && validApplication(request.resource.data);
 
       allow update: if isActiveMember() && (
-        // interest toggle — only interested array changes
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['interested'])
-        ||
-        // poster or admin may edit job fields
-        (resource.data.postedBy == phone() || isAdmin())
+        changesOwnInterest()
+        || ((resource.data.postedBy == phone() || isAdmin())
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['interested'])
+          && validApplication(request.resource.data))
       );
 
       allow delete: if isActiveMember() && (
         resource.data.postedBy == phone() || isAdmin()
       );
+
+      match /applications/{candidate} {
+        allow get: if isActiveMember() && isOwner(candidate);
+        allow create: if isActiveMember() && isOwner(candidate) && hiringApplicant(jobId)
+          && request.resource.data.keys().hasOnly(['draftOpenedAt'])
+          && request.resource.data.draftOpenedAt == request.time;
+        allow update: if isActiveMember() && isOwner(candidate) && hiringApplicant(jobId)
+          && !resource.data.keys().hasAny(['sentAt'])
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['sentAt'])
+          && request.resource.data.sentAt == request.time;
+      }
+
+      match /practiceContent/questions {
+        function canEditQuestions() {
+          return isActiveMember() && (isAdmin()
+            || get(/databases/$(database)/documents/jobs/$(jobId)).data.postedBy == phone());
+        }
+        allow get: if isActiveMember() && (hiringApplicant(jobId) || canEditQuestions());
+        allow create, update: if canEditQuestions()
+          && request.resource.data.keys().hasOnly(['schemaVersion', 'revision', 'id', 'title', 'questions'])
+          && request.resource.data.schemaVersion == 1
+          && request.resource.data.revision is int && request.resource.data.revision > 0
+          && request.resource.data.id is string && request.resource.data.id.size() <= 60
+          && request.resource.data.title is map
+          && request.resource.data.questions is list
+          && request.resource.data.questions.size() > 0 && request.resource.data.questions.size() <= 30;
+        allow delete: if canEditQuestions();
+      }
+
+      match /practiceProgress/{candidate}/answers/{question} {
+        function canUseProgress() {
+          return isOwner(candidate) && isActiveMember() && hiringApplicant(jobId);
+        }
+        allow read: if canUseProgress();
+        allow create, update: if canUseProgress()
+          && question.matches('^(opening|role)_[a-z0-9-]{1,60}_[0-9]{1,6}_[a-z0-9-]{1,60}$')
+          && request.resource.data.keys().hasOnly(['text', 'checks', 'updatedAt'])
+          && request.resource.data.text is string && request.resource.data.text.size() <= 3000
+          && request.resource.data.checks is list && request.resource.data.checks.size() <= 8
+          && request.resource.data.checks.hasOnly([0, 1, 2, 3, 4, 5, 6, 7])
+          && request.resource.data.updatedAt == request.time;
+        allow delete: if canUseProgress();
+      }
     }
 
     // ---- access requests (unregistered users asking to join) ----
@@ -168,30 +246,35 @@ service cloud.firestore {
       allow get: if isActiveMember() && (
         !exists(/databases/$(database)/documents/dmThreads/$(threadId))
         || resource.data.participants.hasAny([phone()])
-        || isAdmin()
       );
-      allow list: if isActiveMember();
+      allow list: if isActiveMember() && phone() in resource.data.participants;
       allow create: if isActiveMember()
         && request.resource.data.participants is list
         && request.resource.data.participants.size() == 2
         && request.resource.data.participants.hasAny([phone()])
         && request.resource.data.requestedBy == phone()
         && request.resource.data.status == 'pending';
-      allow update: if isActiveMember() && resource.data.participants.hasAny([phone()]);
+      allow update: if isActiveMember()
+        && phone() in resource.data.participants
+        && request.resource.data.participants == resource.data.participants;
       allow delete: if isAdmin()
         || (isActiveMember() && resource.data.participants.hasAny([phone()]));
     }
 
     match /dmMessages/{msgId} {
-      // Participants only (enforced on write via thread status; read filtered client-side by threadId)
-      allow read: if isActiveMember();
+      function dmThread(threadId) {
+        return get(/databases/$(database)/documents/dmThreads/$(threadId)).data;
+      }
+
+      allow read: if isActiveMember() && phone() in dmThread(resource.data.threadId).participants;
       allow create: if isActiveMember()
         && request.resource.data.senderPhone == phone()
         && request.resource.data.keys().hasAll(['threadId', 'senderPhone', 'createdAt', 'text'])
-        && exists(/databases/$(database)/documents/dmThreads/$(request.resource.data.threadId))
-        && get(/databases/$(database)/documents/dmThreads/$(request.resource.data.threadId)).data.status == 'accepted'
-        && get(/databases/$(database)/documents/dmThreads/$(request.resource.data.threadId)).data.participants.hasAny([phone()]);
-      allow update: if isActiveMember() && resource.data.senderPhone == phone();
+        && dmThread(request.resource.data.threadId).status == 'accepted'
+        && phone() in dmThread(request.resource.data.threadId).participants;
+      allow update: if isActiveMember() && resource.data.senderPhone == phone()
+        && phone() in dmThread(resource.data.threadId).participants
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text']);
       allow delete: if isAdmin() || (isActiveMember() && resource.data.senderPhone == phone());
     }
 
