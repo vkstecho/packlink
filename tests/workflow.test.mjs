@@ -1,21 +1,26 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { after, before, test } from "node:test";
 import { chromium } from "playwright-core";
 import { initializeTestEnvironment } from "@firebase/rules-unit-testing";
 import { collection, doc, getDoc, getDocs, query, setDoc, Timestamp, where } from "firebase/firestore";
 
 const projectId = "demo-packlink";
+const sourceRoot = process.env.PACKLINK_SOURCE_ROOT || fileURLToPath(new URL("../", import.meta.url));
+const firestorePort = Number(process.env.PACKLINK_TEST_FIRESTORE_PORT || 8080);
 const manualPreview = process.env.PACKLINK_MANUAL_PREVIEW === "1";
 const phone = "+15550001011";
 const recruiter = "+15550001012";
-const testOrigin = "http://127.0.0.1:5000";
-const authPort = "http://127.0.0.1:9099";
+const testOrigin = process.env.PACKLINK_TEST_ORIGIN || "http://127.0.0.1:5000";
+const authOrigin = process.env.PACKLINK_TEST_AUTH_ORIGIN || "http://127.0.0.1:9099";
 let env, browser, page, db;
 const errors = [];
+const legacyContactRequests = [];
 
 before(async () => {
-  env = await initializeTestEnvironment({ projectId, firestore: { host: "127.0.0.1", port: 8080 } });
+  env = await initializeTestEnvironment({ projectId, firestore: { host: "127.0.0.1", port: firestorePort } });
   await env.clearFirestore();
   await env.withSecurityRulesDisabled(async (context) => {
     const admin = context.firestore();
@@ -43,7 +48,7 @@ before(async () => {
   db = env.authenticatedContext(phone, { phone_number: phone }).firestore();
   browser = await chromium.launch({ executablePath: "/usr/bin/chromium", headless: !manualPreview, args: ["--no-sandbox", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] });
   const context = await browser.newContext({ serviceWorkers: "block", acceptDownloads: true });
-  const localOrigins = new Set([testOrigin, authPort, "http://127.0.0.1:8080"]);
+  const localOrigins = new Set([testOrigin, authOrigin, `http://127.0.0.1:${firestorePort}`]);
   await context.route("**/*", (route) => localOrigins.has(new URL(route.request().url()).origin)
     ? route.continue() : route.abort());
   await context.route("https://www.gstatic.com/firebasejs/10.12.2/*", async (route) => {
@@ -53,12 +58,12 @@ before(async () => {
   });
   await context.route("https://cdn.sheetjs.com/**", (route) => route.abort());
   await context.route(/\/js\/app\.js\?v=/, async (route) => {
-    const app = (await readFile("/workspace/packlink/js/app.js", "utf8"))
+    const app = (await readFile(resolve(sourceRoot, "js/app.js"), "utf8"))
       .replace("getAuth, onAuthStateChanged", "getAuth, connectAuthEmulator, onAuthStateChanged")
       .replace("import { initializeFirestore,", "import { connectFirestoreEmulator, initializeFirestore,")
       .replace("initializeApp(firebaseConfig)", 'initializeApp({ ...firebaseConfig, projectId: "demo-packlink" })')
-      .replace('auth.languageCode = "en";', `auth.languageCode = "en"; connectAuthEmulator(auth, "${authPort}", { disableWarnings: true }); window.testAuth = auth;`)
-      .replace("const storage = getStorage(app);", 'connectFirestoreEmulator(db, "127.0.0.1", 8080); const storage = getStorage(app);');
+      .replace('auth.languageCode = "en";', `auth.languageCode = "en"; connectAuthEmulator(auth, "${authOrigin}", { disableWarnings: true }); auth.settings.appVerificationDisabledForTesting = true; window.testAuth = auth;`)
+      .replace("const storage = getStorage(app);", `connectFirestoreEmulator(db, "127.0.0.1", ${firestorePort}); const storage = getStorage(app);`);
     await route.fulfill({ body: app, contentType: "application/javascript" });
   });
   await context.addInitScript((candidate) => {
@@ -68,26 +73,33 @@ before(async () => {
   page = await context.newPage();
   page.setDefaultTimeout(7000);
   page.on("pageerror", (error) => errors.push(error));
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (decodeURIComponent(url.pathname).toLowerCase().endsWith("/contacts.json")) {
+      legacyContactRequests.push(url.pathname);
+    }
+  });
   await page.goto(testOrigin);
   await page.waitForFunction(() => window.testAuth != null);
   await page.locator("#ldLoginHero").click();
   await page.locator("#phone").fill("123");
   await page.locator("#sendOtp").click();
   assert.match(await page.locator("#loginErr").innerText(), /10-digit/);
-  const sessionInfo = await page.evaluate(async (candidate) => {
-    const response = await fetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:sendVerificationCode?key=fake-key", {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ phoneNumber: candidate })
-    });
-    const payload = await response.json();
-    if (!response.ok) throw new Error(JSON.stringify(payload));
-    return payload.sessionInfo;
-  }, phone);
-  const { verificationCodes } = await (await fetch(`${authPort}/emulator/v1/projects/${projectId}/verificationCodes`)).json();
-  const code = verificationCodes.find((entry) => entry.sessionInfo === sessionInfo).code;
-  await page.evaluate(async ({ sessionInfo, code }) => {
-    const { PhoneAuthProvider, signInWithCredential } = await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js");
-    await signInWithCredential(window.testAuth, PhoneAuthProvider.credential(sessionInfo, code));
-  }, { sessionInfo, code });
+  await page.locator("#cc").selectOption("+1");
+  await page.locator("#phone").fill(phone.slice(2));
+  await page.locator("#sendOtp").click();
+  await page.locator("#stepOtp").waitFor();
+  const otpResponse = await fetch(`${authOrigin}/emulator/v1/projects/${projectId}/verificationCodes`);
+  assert.ok(otpResponse.ok, "Auth emulator verification codes are available");
+  const { verificationCodes } = await otpResponse.json();
+  const code = verificationCodes.filter((entry) => entry.phoneNumber === phone).at(-1)?.code;
+  assert.equal(code?.length, 6, "Auth emulator issued a six-digit code");
+  await page.locator("#otp").fill(code === "000000" ? "999999" : "000000");
+  await page.getByText("Wrong OTP. Check and try again.").waitFor();
+  await page.locator("#otp").fill(code);
+  await page.locator("#app").waitFor();
+  assert.equal(await page.evaluate(() => window.testAuth.currentUser?.phoneNumber), phone);
+  console.log("OTP login UI passed invalid number, Send OTP, wrong code, valid code and signed-in shell.");
   if (await page.locator("#wvSkip").isVisible()) await page.locator("#wvSkip").click();
   await page.locator("#tabs button[data-p=jobs]").click();
 }, { timeout: 25_000 });
@@ -95,6 +107,7 @@ after(async () => {
   await browser?.close();
   await env?.cleanup();
   assert.deepEqual(errors, []);
+  assert.deepEqual(legacyContactRequests, []);
 });
 
 const click = (id) => page.locator(`#${id}`).click();
