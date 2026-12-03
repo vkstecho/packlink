@@ -156,3 +156,25 @@ test("private practice and the original draft survive removing and re-adding int
   await assertFails(getDocs(collection(anonymous, "members")));
   await assertFails(getDocs(collection(anonymous, "dmThreads")));
 });
+
+test("structured vacancies require an open hiring record and existing chat permission", async () => {
+  const fallback = "Job opening · Reopen updated PackLink / रिक्ति देखने के लिए PackLink फिर खोलें";
+  const group = {text:fallback, messageType:"vacancy", jobId:"legacy", senderPhone:alice, createdAt:serverTimestamp(), deleted:false, reactions:{}};
+  const dm = {messageType:"vacancy", jobId:"legacy", senderPhone:alice, createdAt:serverTimestamp(), threadId:"private", text:fallback};
+  await assertSucceeds(setDoc(doc(candidate,"messages","share"),group));
+  await assertSucceeds(setDoc(doc(candidate,"dmMessages","share"),dm));
+  await assertSucceeds(getDoc(doc(recruiter,"dmMessages","share")));
+  await assertFails(getDoc(doc(outsider,"dmMessages","share")));
+  await assertFails(setDoc(doc(candidate,"dmMessages","other-share"),{...dm,threadId:"other"}));
+  await env.withSecurityRulesDisabled(ctx => setDoc(doc(ctx.firestore(),"dmThreads","pending"),{participants:[alice,bob],status:"pending"}));
+  await assertFails(setDoc(doc(candidate,"dmMessages","pending-share"),{...dm,threadId:"pending"}));
+  for (const jobId of ["absent","seeking","bad/id"]) {
+    await assertFails(setDoc(doc(candidate,"messages","bad-share"),{...group,jobId}));
+  }
+  await assertFails(setDoc(doc(candidate,"messages","extra"),{...group, contact:bob}));
+  await assertFails(setDoc(doc(suspended,"messages","inactive-share"),{...group,senderPhone:inactive}));
+  await assertFails(setDoc(doc(anonymous,"messages","anonymous-share"),group));
+  await assertFails(updateDoc(doc(candidate,"messages","share"),{jobId:"seeking"}));
+  await env.withSecurityRulesDisabled(ctx => setDoc(doc(ctx.firestore(),"settings","chat"),{onlyAdminsCanSend:true}));
+  await assertFails(setDoc(doc(candidate,"messages","restricted-share"),group));
+});

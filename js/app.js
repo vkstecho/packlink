@@ -386,7 +386,7 @@ if (document.readyState === "loading") {
 }
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("/sw.js?v=5").then((reg) => {
+    navigator.serviceWorker.register("/sw.js?v=4.1").then((reg) => {
       try { reg.update(); } catch (_) {}
     }).catch(() => {});
   });
@@ -1407,6 +1407,48 @@ function reactHtml(d, id) {
   return `<div class="reacts">${parts}</div>`;
 }
 
+function vacancyText(english, hindi) {
+  return $("#landing")?.dataset.lang === "hi" ? hindi : english;
+}
+function openVacancy(job) {
+  return !!job && typeof job.title === "string" && !!job.title.trim()
+    && (job.jobKind === undefined || job.jobKind === "hiring")
+    && (job.status === undefined || job.status === "open")
+    && (job.closed === undefined || job.closed === false) && (job.deleted === undefined || job.deleted === false);
+}
+function vacancyMarkup(message) {
+  if (message.messageType !== "vacancy") return null;
+  const id = message.jobId;
+  if (typeof id !== "string" || !id || id.length > 1500 || /[/]/.test(id) || id === "." || id === "..")
+    return esc(vacancyText("Opening unavailable", "रिक्ति उपलब्ध नहीं है"));
+  return `<packlink-vacancy data-job="${esc(id)}"></packlink-vacancy>`;
+}
+// Subscribe by document ID, including for openings outside the Jobs tab's latest 100.
+customElements.define("packlink-vacancy", class extends HTMLElement {
+  connectedCallback() {
+    const heading = document.createElement("strong"), action = document.createElement("button");
+    action.type = "button"; action.className = "btn sm amber"; action.disabled = true;
+    action.textContent = vacancyText("I’m interested", "मुझे रुचि है");
+    heading.textContent = vacancyText("Loading opening…", "रिक्ति लोड हो रही है…");
+    this.replaceChildren(heading, action);
+    const id = this.dataset.job;
+    const unavailable = () => {
+      heading.textContent = vacancyText("Opening unavailable", "रिक्ति उपलब्ध नहीं है");
+      this.available = false;
+      action.disabled = true;
+    };
+    this.stop = onSnapshot(doc(db, "jobs", id), {includeMetadataChanges:true}, snap => {
+      if (snap.metadata.fromCache || !openVacancy(snap.data())) return unavailable();
+      this.available = true;
+      heading.textContent = snap.data().title;
+      action.setAttribute("aria-label", action.textContent + " · " + heading.textContent);
+      action.disabled = savingJobInterests.has(jobInterestKey(me?.id,id));
+    }, unavailable);
+    action.onclick = event => { event.stopPropagation(); handleJobInterest(id, action, true); };
+  }
+  disconnectedCallback() { this.stop?.(); }
+});
+
 function buildNode(id, d, pending) {
   const mine = d.senderPhone === me.id, el = document.createElement("div");
   el.className = "row " + (mine ? "mine" : "other"); el.dataset.id = id; el.dataset.ts = tsOf(d);
@@ -1414,11 +1456,12 @@ function buildNode(id, d, pending) {
   const ms = tsOf(d), time = ms === Number.MAX_SAFE_INTEGER ? "" : fmtTime(ms);
   let body;
   if (d.deleted) body = `<div class="txt gone">🚫 This message was deleted</div>`;
+  else if (d.messageType === "vacancy") body = vacancyMarkup(d) + reactHtml(d, id);
   else body = (d.imageURL ? `<img class="pic" loading="lazy" src="${esc(d.imageURL)}" alt="photo">` : "") + (d.text ? `<div class="txt">${linkify(d.text)}</div>` : "") + (d.deleted ? "" : reactHtml(d, id));
   const whoLabel = mine ? "" : displayNameOrPhone(d.senderName, d.senderPhone);
   el.innerHTML = `<div class="bub">${mine ? "" : `<div class="who" style="color:${colorOf(d.senderPhone)}">${esc(whoLabel)}</div>`}${body}<div class="meta"><span>${time}</span>${mine ? `<span>${pending ? "🕓" : "✓"}</span>` : ""}</div></div>`;
   el.querySelector(".bub").addEventListener("click", (e) => {
-    if (e.target.closest("a") || e.target.closest(".react")) return;
+    if (e.target.closest("a, .react, packlink-vacancy")) return;
     const img = e.target.closest(".pic"); if (img) return sheet(`<img class="full" src="${esc(img.src)}" alt=""><div class="acts"><button class="btn sm ghost" onclick="document.getElementById('scrim').classList.remove('on')">Close</button></div>`);
     if (d.deleted) return;
     const canDelete = mine || isAdmin;
@@ -1571,14 +1614,29 @@ $("#chatSettingsBtn")?.addEventListener("click", () => {
   };
 });
 
+async function writeChatMessage(fields, threadId = null) {
+  const sender = {senderPhone: me.id, senderName: me.name || me.id, createdAt: serverTimestamp()};
+  if (!threadId) {
+    await addDoc(collection(db, "messages"), {...sender, deleted:false, reactions:{}, ...fields});
+    markRead();
+    return;
+  }
+  const batch = writeBatch(db);
+  batch.set(doc(collection(db,"dmMessages")), {...sender, threadId, ...fields});
+  batch.update(doc(db,"dmThreads",threadId), {
+    lastMessage: fields.messageType === "vacancy" ? "💼" : fields.text.slice(0,120), updatedAt:serverTimestamp()
+  });
+  await batch.commit();
+}
+
 async function sendMsg(extra = {}) {
   if (chatOnlyAdmins && !isAdmin) return toast("Only admins can send messages right now");
   const t = $("#msg").value.trim();
   if (!t && !extra.imageURL) return;
-  const data = { senderPhone: me.id, senderName: me.name || me.id, createdAt: serverTimestamp(), deleted: false, reactions: {}, ...extra };
+  const data = { ...extra };
   if (t) data.text = t;
   $("#msg").value = ""; autosize();
-  try { await addDoc(collection(db, "messages"), data); markRead(); } catch (e) { toast("Message not sent"); if (t) $("#msg").value = t; }
+  try { await writeChatMessage(data); } catch (e) { toast("Message not sent"); if (t) $("#msg").value = t; }
 }
 const autosize = () => { const m = $("#msg"); m.style.height = "auto"; m.style.height = Math.min(m.scrollHeight, 120) + "px"; };
 $("#msg").addEventListener("input", autosize);
@@ -1969,7 +2027,7 @@ function openDmThread(threadId) {
       list.innerHTML = snap.docs.map((d) => {
         const m = d.data();
         const mine = m.senderPhone === me.id;
-        return `<div class="row ${mine ? "mine" : "other"}"><div class="bub">${mine ? "" : `<div class="who" style="color:${colorOf(m.senderPhone)}">${esc(m.senderName || "")}</div>`}<div class="txt">${linkify(m.text || "")}</div></div></div>`;
+        return `<div class="row ${mine ? "mine" : "other"}"><div class="bub">${mine ? "" : `<div class="who" style="color:${colorOf(m.senderPhone)}">${esc(m.senderName || "")}</div>`}<div class="txt">${vacancyMarkup(m) ?? linkify(m.text || "")}</div></div></div>`;
       }).join("");
       list.scrollTop = list.scrollHeight;
     },
@@ -1985,7 +2043,7 @@ function openDmThread(threadId) {
             .sort((a, b) => (a.createdAt?.toMillis?.() || 0) - (b.createdAt?.toMillis?.() || 0));
           list.innerHTML = docs.length ? docs.map((m) => {
             const mine = m.senderPhone === me.id;
-            return `<div class="row ${mine ? "mine" : "other"}"><div class="bub">${mine ? "" : `<div class="who" style="color:${colorOf(m.senderPhone)}">${esc(m.senderName || "")}</div>`}<div class="txt">${linkify(m.text || "")}</div></div></div>`;
+            return `<div class="row ${mine ? "mine" : "other"}"><div class="bub">${mine ? "" : `<div class="who" style="color:${colorOf(m.senderPhone)}">${esc(m.senderName || "")}</div>`}<div class="txt">${vacancyMarkup(m) ?? linkify(m.text || "")}</div></div></div>`;
           }).join("") : `<div class="empty">No messages yet. Say hello.</div>`;
           list.scrollTop = list.scrollHeight;
         },
@@ -2001,17 +2059,7 @@ async function sendDmMsg() {
   if (!t) return;
   $("#dmMsg").value = "";
   try {
-    await addDoc(collection(db, "dmMessages"), {
-      threadId: activeDmThreadId,
-      senderPhone: me.id,
-      senderName: me.name || me.id,
-      text: t,
-      createdAt: serverTimestamp()
-    });
-    await updateDoc(doc(db, "dmThreads", activeDmThreadId), {
-      lastMessage: t.slice(0, 120),
-      updatedAt: serverTimestamp()
-    });
+    await writeChatMessage({text:t}, activeDmThreadId);
   } catch (err) {
     console.error(err);
     toast("Message not sent");
@@ -2849,6 +2897,7 @@ function renderJobs() {
     <div class="f"><span>Posted by ${esc(j.postedByName || j.postedBy)}${j.createdAt?.toMillis ? " · " + fmtTime(j.createdAt.toMillis()) : ""}${icount ? " · " + icount + " interested" : ""}</span></div>
     <div class="acts" style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">${j.contact ? `<a class="btn sm" style="text-decoration:none" href="tel:${esc(j.contact)}">Call</a><a class="btn sm amber" style="text-decoration:none" target="_blank" rel="noopener" href="https://wa.me/${esc(String(j.contact).replace(/\D/g, ""))}">WhatsApp</a>` : ""}
     <button class="btn sm ${interested ? "amber" : "ghost"}" data-interest="${esc(j.id)}" ${saving ? "disabled" : ""}>${interested ? (j.jobKind === "seeking" ? "✓ Interested" : "✓ Interested · Apply") : "I’m interested"}</button>
+    ${openVacancy(j) ? `<button class="btn sm ghost" data-share-vacancy="${esc(j.id)}">${vacancyText("Share in chat","चैट में साझा करें")}</button>` : ""}
     <button class="btn sm ghost" data-poster="${esc(j.id)}">Make poster</button>
     ${(j.postedBy === me?.id || isAdmin) ? `<button class="btn sm ghost" data-del="${esc(j.id)}">Delete</button>` : ""}</div></div>`;
   }).join("") : (jobsData.length
@@ -2871,7 +2920,38 @@ $("#jobsInsightBtn")?.addEventListener("click", () => {
   const focus = $("#jobsInsight")?.dataset.focus || "recent";
   setJobFilter(focus);
 });
+function shareVacancy(job) {
+  if (!openVacancy(job) || !me) return;
+  const groupAllowed = isAdmin || !chatOnlyAdmins;
+  const threads = dmThreads.filter(t => t.status === "accepted" && t.participants.includes(me.id));
+  const groupOption = groupAllowed ? `<option value="">${vacancyText("Group chat","समूह चैट")}</option>` : "";
+  const options = threads.map(t => {
+    const peer = otherParticipant(t);
+    return `<option value="${esc(t.id)}">${esc(membersMap.get(peer)?.name || displayPhone(peer))}</option>`;
+  }).join("");
+  if (!groupOption && !options) return toast(vacancyText("No chat available for sharing", "साझा करने के लिए कोई चैट उपलब्ध नहीं है"));
+  sheet(`<h3>${esc(job.title)}</h3><label class="field">${vacancyText("Share in chat","चैट में साझा करें")}
+    <select id="vacancyDestination">${groupOption}${options}</select></label>
+    <div class="acts"><button id="vacancySend" class="btn amber">${vacancyText("Send opening","रिक्ति भेजें")}</button>
+    <button id="vacancyCancel" class="btn ghost">${vacancyText("Cancel","रद्द करें")}</button></div>`);
+  $("#vacancyCancel").onclick = closeSheet;
+  $("#vacancySend").onclick = async event => {
+    const button = event.currentTarget, threadId = $("#vacancyDestination").value;
+    button.disabled = true;
+    try {
+      await writeChatMessage({messageType:"vacancy",jobId:job.id,text:"Job opening · Reopen updated PackLink / रिक्ति देखने के लिए PackLink फिर खोलें"},threadId);
+      if (!button.isConnected) return;
+      closeSheet(); goToPage("chat"); setChatMode(threadId ? "dm" : "group");
+      if (threadId) openDmThread(threadId); else scrollDown();
+    } catch { toast(vacancyText("Opening unavailable or sharing is restricted", "रिक्ति अनुपलब्ध है या साझा करने की अनुमति नहीं है")); }
+    finally { button.disabled = false; }
+  };
+  $("#vacancyDestination").focus();
+}
+
 $("#jList").addEventListener("click", async (e) => {
+  const share = e.target.closest("[data-share-vacancy]");
+  if (share) return shareVacancy(jobsData.find(j => j.id === share.dataset.shareVacancy));
   const del = e.target.closest("[data-del]");
   if (del) return confirmSheet("Delete job?", "This removes the job for everyone.", "Delete", () => deleteDoc(doc(db, "jobs", del.dataset.del)).catch(() => toast("Not allowed")));
   const poster = e.target.closest("[data-poster]");
@@ -2882,28 +2962,36 @@ $("#jList").addEventListener("click", async (e) => {
   }
   const int = e.target.closest("[data-interest]");
   if (!int || !me) return;
-  const job = jobsData.find((item) => item.id === int.dataset.interest);
-  if (!job) return;
-  const candidate = me;
-  const pendingKey = jobInterestKey(candidate.id, job.id);
+  return handleJobInterest(int.dataset.interest, int, false);
+});
+
+async function handleJobInterest(id, int, fromChat) {
+  if (!me) return;
+  const candidate = me, pendingKey = jobInterestKey(candidate.id, id);
   if (savingJobInterests.has(pendingKey)) return;
-  const seeking = job.jobKind === "seeking";
-  const removeInterest = seeking && Array.isArray(job.interested) && job.interested.includes(candidate.id);
-  const run = seeking ? jobApplicationRun : ++jobApplicationRun;
+  const run = ++jobApplicationRun;
   const isCurrent = () => me?.id === candidate.id && run === jobApplicationRun;
   savingJobInterests.add(pendingKey);
   int.disabled = true;
   try {
-    if (seeking || !Array.isArray(job.interested) || !job.interested.includes(candidate.id)) {
-      await updateDoc(doc(db, "jobs", job.id), {
-        interested: removeInterest ? arrayRemove(candidate.id) : arrayUnion(candidate.id)
+    const ref = doc(db, "jobs", id);
+    const cached = !fromChat && !navigator.onLine && jobsData.find(job => job.id === id && openVacancy(job) && job.interested?.includes(candidate.id));
+    const result = cached ? {job:cached} : await runTransaction(db, async transaction => {
+      const snapshot = await transaction.get(ref);
+      const job = snapshot.exists() && {...snapshot.data(), id};
+      const seeking = !fromChat && job?.jobKind === "seeking";
+      if (!seeking && !openVacancy(job)) return null;
+      const already = Array.isArray(job.interested) && job.interested.includes(candidate.id);
+      if (seeking || !already) transaction.update(ref, {
+        interested: seeking && already ? arrayRemove(candidate.id) : arrayUnion(candidate.id)
       });
-    }
+      return {job, seeking, removed:seeking && already};
+    });
     if (!isCurrent()) return;
-    if (seeking) {
-      toast(removeInterest ? "Removed interest" : "Marked interested");
-      return;
-    }
+    if (!result) return toast(vacancyText("Opening unavailable","रिक्ति उपलब्ध नहीं है"));
+    const {job, seeking, removed} = result;
+    if (seeking) { toast(removed ? "Removed interest" : "Marked interested"); return; }
+    if (fromChat) goToPage("jobs");
     const application = doc(db, "jobs", job.id, "applications", candidate.id);
     openJobApplication(job, candidate, {
       isCurrent,
@@ -2911,7 +2999,7 @@ $("#jList").addEventListener("click", async (e) => {
       openPractice: (apply) => openJobPractice(job, candidate, isCurrent, apply),
       openDraft: () => runTransaction(db, async (transaction) => {
         const opening = (await transaction.get(doc(db, "jobs", job.id))).data();
-        if (!opening || opening.jobKind === "seeking" || !opening.interested?.includes(candidate.id)) {
+        if (!openVacancy(opening) || !opening.interested?.includes(candidate.id)) {
           throw new Error("Opening is no longer available");
         }
         const snapshot = await transaction.get(application);
@@ -2929,11 +3017,14 @@ $("#jList").addEventListener("click", async (e) => {
   } finally {
     savingJobInterests.delete(pendingKey);
     if (me?.id === candidate.id) {
-      const button = $(`#jList [data-interest="${CSS.escape(job.id)}"]`);
+      const button = $(`#jList [data-interest="${CSS.escape(id)}"]`);
       if (button) button.disabled = false;
+      for (const card of document.querySelectorAll(`packlink-vacancy[data-job="${CSS.escape(id)}"]`)) {
+        card.querySelector("button").disabled = !card.available;
+      }
     }
   }
-});
+}
 $("#postJob").onclick = () => {
   sheet(`<h3>Post a job</h3>
    <p style="margin:0 0 12px;font-size:13px;color:var(--muted)">Hiring a person or seeking a role — both are allowed.</p>

@@ -89,11 +89,29 @@ service cloud.firestore {
       allow delete: if isAdmin() || isOwner(uid);
     }
 
+    function openHiring(job) {
+      return job.get('jobKind', 'hiring') == 'hiring' && job.get('status', 'open') == 'open'
+        && job.get('closed', false) == false && job.get('deleted', false) == false
+        && job.title is string && job.title.matches('(?s).*[^[:space:]].*');
+    }
+
+    function validVacancyMessage(m, privateChat) {
+      return m.get('messageType','') != 'vacancy' || (
+        m.messageType == 'vacancy' && m.jobId is string && m.jobId.size() <= 1500 && m.jobId.matches('[^/]+')
+        && m.text == "Job opening · Reopen updated PackLink / रिक्ति देखने के लिए PackLink फिर खोलें"
+        && m.createdAt == request.time
+        && (privateChat
+          ? m.keys().hasOnly(['senderPhone','senderName','createdAt','messageType','jobId','threadId','text'])
+          : m.keys().hasOnly(['senderPhone','senderName','createdAt','messageType','jobId','deleted','reactions','text']) && m.reactions == {})
+        && openHiring(get(/databases/$(database)/documents/jobs/$(m.jobId)).data)
+      );
+    }
+
     // ---- group chat messages ----
     match /messages/{msgId} {
       allow read: if isActiveMember();
 
-      allow create: if isActiveMember()
+      allow create: if isActiveMember() && validVacancyMessage(request.resource.data, false)
         && request.resource.data.senderPhone == phone()
         && request.resource.data.keys().hasAll(['senderPhone', 'createdAt', 'deleted'])
         && request.resource.data.deleted == false
@@ -166,7 +184,8 @@ service cloud.firestore {
         && validApplication(request.resource.data);
 
       allow update: if isActiveMember() && (
-        changesOwnInterest()
+        (changesOwnInterest() && (resource.data.get('jobKind','hiring') == 'seeking' || openHiring(resource.data)
+          || !(phone() in request.resource.data.interested)))
         || ((resource.data.postedBy == phone() || isAdmin())
           && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['interested'])
           && validApplication(request.resource.data))
@@ -179,9 +198,11 @@ service cloud.firestore {
       match /applications/{candidate} {
         allow get: if isActiveMember() && isOwner(candidate);
         allow create: if isActiveMember() && isOwner(candidate) && hiringApplicant(jobId)
+          && openHiring(get(/databases/$(database)/documents/jobs/$(jobId)).data)
           && request.resource.data.keys().hasOnly(['draftOpenedAt'])
           && request.resource.data.draftOpenedAt == request.time;
         allow update: if isActiveMember() && isOwner(candidate) && hiringApplicant(jobId)
+          && openHiring(get(/databases/$(database)/documents/jobs/$(jobId)).data)
           && !resource.data.keys().hasAny(['sentAt'])
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['sentAt'])
           && request.resource.data.sentAt == request.time;
@@ -267,12 +288,13 @@ service cloud.firestore {
       }
 
       allow read: if isActiveMember() && phone() in dmThread(resource.data.threadId).participants;
-      allow create: if isActiveMember()
+      allow create: if isActiveMember() && validVacancyMessage(request.resource.data, true)
         && request.resource.data.senderPhone == phone()
         && request.resource.data.keys().hasAll(['threadId', 'senderPhone', 'createdAt', 'text'])
         && dmThread(request.resource.data.threadId).status == 'accepted'
         && phone() in dmThread(request.resource.data.threadId).participants;
       allow update: if isActiveMember() && resource.data.senderPhone == phone()
+        && resource.data.get('messageType','') != 'vacancy'
         && phone() in dmThread(resource.data.threadId).participants
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text']);
       allow delete: if isAdmin() || (isActiveMember() && resource.data.senderPhone == phone());
