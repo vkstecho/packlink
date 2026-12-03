@@ -1,4 +1,6 @@
 {
   "indexes": [],
-  "fieldOverrides": []
+  "fieldOverrides": [
+    { "collectionGroup": "photoParts", "fieldPath": "bytes", "indexes": [] }
+  ]
 }

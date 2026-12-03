@@ -84,17 +84,17 @@ window.addEventListener('appinstalled', function(){
     </p>
     <div class="ld-stat" role="status">
       <span class="ld-stat-num">2600+</span>
-      <span class="ld-stat-txt" data-i18n="statTxt">Verified members already inside</span>
+      <span class="ld-stat-txt" data-i18n="statTxt">Members already inside</span>
     </div>
     <ul class="ld-trust" aria-label="Key benefits">
       <li data-i18n="trust1">See people from your company</li>
       <li data-i18n="trust2">Jobs with skills &amp; urgent hires</li>
       <li data-i18n="trust3">No 1024 member limit</li>
-      <li data-i18n="trust4">Free for verified members</li>
+      <li data-i18n="trust4">Free for members</li>
     </ul>
     <div class="ld-cta-row">
       <button type="button" class="ld-btn primary lg" id="ldLoginHero" data-i18n="loginOtp">Log in with OTP</button>
-      <a class="ld-btn" href="/practice-demo.html">Try interview practice</a>
+      <a class="ld-btn" href="/practice-demo.html">Try interview practice · बिना लॉगिन अभ्यास</a>
       <button type="button" class="ld-btn ghost lg" id="ldInstallHero" onclick="try{window.triggerFPInstall&&window.triggerFPInstall()}catch(e){}" data-i18n="installApp">Install app</button>
     </div>
     <p class="ld-note" data-i18n="note">If your number is already registered, OTP works in seconds. Android on Play Store · iOS &amp; Windows via Install.</p>
@@ -117,7 +117,7 @@ window.addEventListener('appinstalled', function(){
       <article class="ld-card">
         <div class="ic">💬</div>
         <h3 data-i18n="card3t">Industry chats</h3>
-        <p data-i18n="card3p">Group chat and private messages with verified peers — not open-web applicants.</p>
+        <p data-i18n="card3p">Group chat and private messages with approved members.</p>
       </article>
       <article class="ld-card">
         <div class="ic">🏢</div>
@@ -264,18 +264,24 @@ window.addEventListener('appinstalled', function(){
 <section id="pending" class="hide">
   <div class="brand"><img src="/Assets/icon-192.png" alt=""><div><h1>PackLink</h1><p>Members only network</p></div></div>
   <div class="box" style="text-align:center">
-    <h2 style="margin:0 0 12px;font-size:20px">You are not registered</h2>
-    <p style="margin:0 0 16px;line-height:1.5;color:var(--muted)">
-      This mobile number is not yet in the PackLink database.<br><br>
-      Please send a WhatsApp message to the admin with your <strong>current employment proof</strong> and <strong>Resume</strong>.
-      After verification the admin will approve your login.
-    </p>
-    <a id="pendingWaLink" class="btn" href="#" target="_blank" rel="noopener" style="display:inline-flex;align-items:center;justify-content:center;gap:8px;text-decoration:none">
-      WhatsApp admin
-    </a>
-    <p style="margin:18px 0 0;font-size:13px;color:var(--muted)">
-      After the admin approves you, reopen the app and sign in with the same number.
-    </p>
+    <h2>Join PackLink · पैकलिंक से जुड़ें</h2>
+    <p id="joinStatus" role="status"></p>
+    <form id="joinForm" hidden>
+      <label>How are you connected to packaging? · पैकेजिंग से आपका क्या संबंध है?
+        <select name="relation" required><option value="">Choose · चुनें</option>
+          <option value="professional">Working professional · कार्यरत पेशेवर</option><option value="learner">Learner · विद्यार्थी</option>
+          <option value="fresher">Fresher · नए अभ्यर्थी</option><option value="vendor">Vendor · आपूर्तिकर्ता</option></select></label>
+      <label>Which area interests you? · किस क्षेत्र में रुचि है?
+        <select name="area" required><option value="">Choose · चुनें</option><option value="production">Production · उत्पादन</option>
+          <option value="quality">Quality · गुणवत्ता</option><option value="supply">Supply · आपूर्ति</option></select></label>
+      <label><span id="scenarioPrompt">Select an area above · पहले क्षेत्र चुनें</span>
+        <select name="scenario" required><option value="">Choose · चुनें</option><option value="ask">Ask the team · टीम से पूछें</option>
+          <option value="document">Record the details · विवरण दर्ज करें</option><option value="escalate">Tell a supervisor · प्रभारी को बताएं</option></select></label>
+      <p>These answers describe your interests. Employment verification is separate. · ये जवाब आपकी रुचि बताते हैं। रोजगार सत्यापन अलग है।</p>
+      <button class="btn" type="submit">Join as a viewer · दर्शक के रूप में जुड़ें</button>
+    </form>
+    <div id="viewerJobs"></div>
+    <a class="btn" href="/practice-demo.html">Public practice demo · खुला अभ्यास डेमो</a>
     <button type="button" class="link" id="pendingLogout" style="margin-top:16px">Use a different number</button>
   </div>
 </section>
@@ -321,6 +327,7 @@ window.addEventListener('appinstalled', function(){
         <div class="toolbar">
           <input class="search" id="cSearch" placeholder="Search messages…" autocomplete="off">
           <span id="chatSearchHit" class="hide"></span>
+          <button type="button" class="hdr-chip hide" id="moderateBtn">Moderate group</button>
           <button type="button" class="hdr-chip hide" id="chatSettingsBtn" title="Chat settings (admin)">⚙ Settings</button>
         </div>
         <div id="chatOnlyAdminsBanner" class="banner hide" style="margin:0 12px 8px">Only admins can send messages right now.</div>
@@ -606,13 +613,13 @@ window.addEventListener('appinstalled', function(){
     <section class="page" id="page-admin">
       <div class="scroll">
         <div class="card">
-          <h3>Pending login requests</h3>
-          <p>Users who tried to sign in but are not yet in the database. Approve after verifying employment proof &amp; resume on WhatsApp.</p>
+          <h3>New joins awaiting review</h3>
+          <p>Review each viewer’s answers and grant standard membership. Set the verified profile badge separately in Members.</p>
           <div id="pendingList"><div class="empty">No pending requests.</div></div>
         </div>
         <div class="card">
           <h3>Upload members from Excel</h3>
-          <p>Columns: Mobile Number, Name, Company Name, Designation, Department, CTC, Email ID, Authority. Only these numbers can log in.</p>
+          <p>Columns: Mobile Number, Name, Company Name, Designation, Department, CTC, Email ID, Authority.</p>
           <input type="file" id="xlIn" accept=".xlsx,.xls,.csv" style="margin:8px 0">
           <div id="xlPrev"></div>
         </div>
@@ -740,6 +747,6 @@ document.addEventListener('click',function(e){
   }
 });
 </script>
-<script type="module" src="js/app.js?v=4.0"></script>
+<script type="module" src="js/app.js?v=4.0-photo-rollout"></script>
 </body>
 </html>

@@ -152,7 +152,8 @@ exports.setManagerRole = onCall({region: 'asia-south1'}, async (request) => {
   if (!request.auth) {
     throw new HttpsError('unauthenticated', 'Login required.');
   }
-  if (request.auth.token.admin !== true) {
+  if (request.auth.token.phone_number !== ADMIN_PHONE_E164 &&
+      !(request.auth.token.admin === true && request.auth.token.email === ADMIN_EMAIL && request.auth.token.email_verified === true)) {
     throw new HttpsError('permission-denied', 'Only admin can grant/revoke manager role.');
   }
   const targetAuthUid = (request.data && request.data.targetAuthUid || '').toString();
@@ -163,3 +164,9 @@ exports.setManagerRole = onCall({region: 'asia-south1'}, async (request) => {
   await admin.auth().setCustomUserClaims(targetAuthUid, make ? {manager: true} : {manager: false});
   return {success: true};
 });
+
+const { Timestamp } = require('firebase-admin/firestore');
+const { moderate } = require('./moderation');
+exports.moderateMembers = onCall({region: 'asia-south1'}, request =>
+  moderate(admin.firestore(), ADMIN_PHONE_E164, request.auth?.token.phone_number,
+    request.data, Timestamp, HttpsError));

@@ -28,15 +28,12 @@ service cloud.firestore {
     function isActiveMember() {
       return signedIn() && (
         isSuperAdmin() ||
-        (memberExists(phone()) && memberDoc(phone()).active != false)
+        (memberExists(phone()) && memberDoc(phone()).active != false && (memberDoc(phone()).get('suspendedUntil', null) == null || memberDoc(phone()).suspendedUntil <= request.time))
       );
     }
 
     function isAdmin() {
-      return signedIn() && (
-        isSuperAdmin() ||
-        (memberExists(phone()) && memberDoc(phone()).role == 'admin' && memberDoc(phone()).active != false)
-      );
+      return isActiveMember() && (isSuperAdmin() || memberDoc(phone()).get('role','member') == 'admin');
     }
 
     function isOwner(uid) {
@@ -60,40 +57,70 @@ service cloud.firestore {
         .hasOnly(['lastActive', 'lastReadAt']);
     }
 
-    // ---- members (public directory; doc id = E.164 phone) ----
+    // ---- members (member-only directory; doc id = E.164 phone) ----
     match /members/{uid} {
       // All active members can list/read the directory
       allow read: if isActiveMember();
 
       // Super admin bootstrap: create own admin doc if missing
-      allow create: if isSuperAdmin() && isOwner(uid)
-        || isAdmin();
-
-      // Own profile / presence updates
+      allow create: if (isSuperAdmin() && (!isOwner(uid) || request.resource.data.get('verifiedProfile', false) == false)) || (isAdmin() && uid != '+918929397949' && request.resource.data.get('role','member') == 'member'
+        && !request.resource.data.keys().hasAny(['suspendedUntil']));
       allow update: if isActiveMember() && isOwner(uid) && onlySelfProfileKeys()
-        // Admins may edit any member (role, active, profile fields)
-        || isAdmin();
+        || (isSuperAdmin() && (!isOwner(uid) || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['verifiedProfile'])))
+        || (isAdmin() && uid != '+918929397949' && resource.data.get('role','member') == 'member'
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role','suspendedUntil']));
+      allow delete: if uid != '+918929397949' && isActiveMember()
+        && (isSuperAdmin() || (resource.data.get('role','member') == 'member' && (isAdmin() || isOwner(uid))));
 
-      // Soft-remove is done by delete or active:false; only admin (not self-demote super)
-      // Owner may delete own account (self-service delete)
-      allow delete: if (isAdmin() && uid != '+918929397949') || (isOwner(uid) && uid != '+918929397949');
     }
 
     // ---- private HR fields (admin write; owner can read + update own ctc) ----
     match /memberPrivate/{uid} {
-      allow read: if isAdmin() || isOwner(uid);
+      allow read: if isAdmin() || (isActiveMember() && isOwner(uid));
       // Admins full write
-      allow create: if isAdmin() || (isOwner(uid) && request.resource.data.keys().hasOnly(['ctc']));
+      allow create: if isAdmin() || (isActiveMember() && isOwner(uid) && request.resource.data.keys().hasOnly(['ctc']));
       allow update: if isAdmin()
-        || (isOwner(uid) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ctc']));
-      allow delete: if isAdmin() || isOwner(uid);
+        || (isActiveMember() && isOwner(uid) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ctc']));
+      allow delete: if isAdmin() || (isActiveMember() && isOwner(uid));
+    }
+
+    function openHiring(job) {
+      return job.get('jobKind', 'hiring') == 'hiring' && job.get('status', 'open') == 'open'
+        && job.get('closed', false) == false && job.get('deleted', false) == false
+        && job.title is string && job.title.matches('(?s).*[^[:space:]].*');
+    }
+
+    function validVacancyMessage(m, privateChat) {
+      return !m.keys().hasAny(['jobId', 'messageType']) || (
+        m.messageType == 'vacancy' && m.jobId is string && m.jobId.size() <= 1500 && m.jobId.matches('[^/]+')
+        && m.get('text','') in ['', 'Job opening · Reopen updated PackLink / रिक्ति देखने के लिए PackLink फिर खोलें']
+        && m.createdAt == request.time
+        && (privateChat
+          ? m.keys().hasOnly(['senderPhone','senderName','createdAt','messageType','jobId','threadId','text'])
+          : m.keys().hasOnly(['senderPhone','senderName','createdAt','messageType','jobId','deleted','reactions','text']) && m.reactions == {})
+        && openHiring(get(/databases/$(database)/documents/jobs/$(m.jobId)).data)
+      );
     }
 
     // ---- group chat messages ----
+    function groupRestricted() {
+      return exists(/databases/$(database)/documents/groupChatRestrictions/$(phone()));
+    }
+    function groupVisible() {
+      return isActiveMember() && (!groupRestricted() ||
+        get(/databases/$(database)/documents/groupChatRestrictions/$(phone())).data.action != 'removeFromChat');
+    }
+    function photoRelease() {
+      return get(/databases/$(database)/documents/releaseFlags/privatePhotos).data;
+    }
     match /messages/{msgId} {
-      allow read: if isActiveMember();
+      allow read: if groupVisible();
 
-      allow create: if isActiveMember()
+      allow create: if isActiveMember() && !groupRestricted() && validVacancyMessage(request.resource.data, false)
+        && !request.resource.data.keys().hasAny(['imageURL'])
+        && (!request.resource.data.keys().hasAny(['photoSize']) || (
+          photoRelease().get('writersReady',false) == true && request.resource.data.photoSize is int && request.resource.data.photoSize > 0
+          && request.resource.data.photoSize <= 2359296 && request.resource.data.createdAt == request.time))
         && request.resource.data.senderPhone == phone()
         && request.resource.data.keys().hasAll(['senderPhone', 'createdAt', 'deleted'])
         && request.resource.data.deleted == false
@@ -101,11 +128,12 @@ service cloud.firestore {
 
       // Soft-delete: author or admin may clear content
       // Reactions: any active member may update the reactions map only
-      allow update: if isActiveMember() && (
+      allow update: if isActiveMember() && !groupRestricted() && (
         // soft delete by author or admin
         (
           (resource.data.senderPhone == phone() || isAdmin())
           && request.resource.data.deleted == true
+          && request.resource.data.get('imageURL', '') == ''
           && request.resource.data.diff(resource.data).affectedKeys()
               .hasOnly(['deleted', 'text', 'imageURL', 'reactions'])
         )
@@ -118,6 +146,46 @@ service cloud.firestore {
         )
       );
 
+      allow delete: if isAdmin();
+
+      match /photoParts/{part} {
+        function parentPath() {
+          return /databases/$(database)/documents/messages/$(msgId);
+        }
+        function validPart() {
+          let parent = getAfter(parentPath()).data;
+          let data = request.resource.data;
+          let remaining = parent.photoSize - data.index * 786432;
+          return parent.senderPhone == phone() && parent.createdAt == request.time
+            && !parent.deleted && data.keys().hasOnly(['index','createdAt','bytes'])
+            && data.createdAt == request.time && data.index is int
+            && data.index >= 0 && data.index <= 2 && part == string(data.index)
+            && data.bytes is bytes && remaining > 0
+            && data.bytes.size() == (remaining < 786432 ? remaining : 786432);
+        }
+        allow create: if isActiveMember() && !groupRestricted()
+          && !exists(parentPath()) && validPart();
+        allow get: if groupVisible() && get(parentPath()).data.deleted == false
+          && get(parentPath()).data.photoSize > 0
+          && resource.data.createdAt == get(parentPath()).data.createdAt;
+      }
+    }
+
+    // Eight optional curated cards. Only vocabulary codes can cross the viewer boundary.
+    match /publicJobSummaries/{slot} {
+      function safeSummary(d) {
+        return d.keys().hasOnly(['published','role','schedule'])
+          && d.published == true
+          && d.role in ['operator','quality','maintenance','supply','trainee']
+          && d.schedule in ['fullTime','partTime','apprenticeship'];
+      }
+      function viewer() {
+        return signedIn() && !memberExists(phone())
+          && get(/databases/$(database)/documents/accessRequests/$(phone())).data.status == 'pending';
+      }
+      allow get: if slot.matches('slot-[1-8]') && (isActiveMember() || viewer())
+        && (!exists(/databases/$(database)/documents/publicJobSummaries/$(slot)) || safeSummary(resource.data));
+      allow create, update: if isAdmin() && slot.matches('slot-[1-8]') && safeSummary(request.resource.data);
       allow delete: if isAdmin();
     }
 
@@ -153,7 +221,7 @@ service cloud.firestore {
 
     function hiringApplicant(jobId) {
       let job = get(/databases/$(database)/documents/jobs/$(jobId)).data;
-      return job.get('jobKind', 'hiring') != 'seeking' && phone() in job.get('interested', []);
+      return openHiring(job) && phone() in job.get('interested', []);
     }
 
     match /jobs/{jobId} {
@@ -166,7 +234,8 @@ service cloud.firestore {
         && validApplication(request.resource.data);
 
       allow update: if isActiveMember() && (
-        changesOwnInterest()
+        (changesOwnInterest() && (resource.data.get('jobKind','hiring') == 'seeking' || openHiring(resource.data)
+          || !(phone() in request.resource.data.interested)))
         || ((resource.data.postedBy == phone() || isAdmin())
           && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['interested'])
           && validApplication(request.resource.data))
@@ -222,17 +291,38 @@ service cloud.firestore {
 
     // ---- access requests (unregistered users asking to join) ----
     match /accessRequests/{uid} {
-      // Anyone signed-in can create/update their own pending request
-      allow create, update: if signedIn() && isOwner(uid)
-        && request.resource.data.mobile == phone()
-        && request.resource.data.status == 'pending';
-
-      // Admins can read all and mark approved
-      allow read, update: if isAdmin();
-
-      allow delete: if isAdmin() || isOwner(uid);
+      allow create: if isOwner(uid) && !memberExists(uid)
+        && get(/databases/$(database)/documents/releaseFlags/selfJoin).data.enabled == true
+        && photoRelease().get('legacyRetired',false) == true
+        && request.resource.data.keys().hasOnly(['mobile','status','requestedAt','relation','area','scenario'])
+        && request.resource.data.mobile == phone() && request.resource.data.status == 'pending'
+        && request.resource.data.requestedAt == request.time
+        && request.resource.data.relation in ['professional','learner','fresher','vendor']
+        && request.resource.data.area in ['production','quality','supply']
+        && request.resource.data.scenario in ['ask','document','escalate'];
+      allow get: if (isOwner(uid) && (!memberExists(uid) || isActiveMember())) || isAdmin();
+      allow list, update: if isAdmin();
+      allow delete: if isAdmin() || (isActiveMember() && isOwner(uid)
+        && !existsAfter(/databases/$(database)/documents/members/$(uid)));
     }
 
+    match /releaseFlags/privatePhotos {
+      allow get: if signedIn();
+      allow write: if isSuperAdmin();
+    }
+    match /releaseFlags/selfJoin {
+      allow get: if signedIn();
+      allow write: if isSuperAdmin();
+    }
+    match /moderationReviews/{id} {
+      allow read: if isAdmin();
+      allow update: if isAdmin() && photoRelease().get('legacyRetired',false) == true
+        && photoRelease().get('moderationEnabled',false) == true && resource.data.status == 'pending'
+        && request.resource.data.status == 'declined' && request.resource.data.reviewedBy == phone()
+        && request.resource.data.reviewedAt == request.time && request.resource.data.diff(resource.data)
+          .affectedKeys().hasOnly(['status','reviewedBy','reviewedAt']);
+    }
+    match /moderationAudit/{id} { allow read: if isAdmin(); }
     // ---- app settings (chat controls etc.) ----
     match /settings/{docId} {
       allow read: if isActiveMember();
@@ -256,7 +346,16 @@ service cloud.firestore {
         && request.resource.data.status == 'pending';
       allow update: if isActiveMember()
         && phone() in resource.data.participants
-        && request.resource.data.participants == resource.data.participants;
+        && request.resource.data.participants == resource.data.participants && (
+          (resource.data.status == 'pending' && resource.data.requestedBy != phone()
+            && request.resource.data.status in ['accepted','declined']
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','updatedAt','shareMobile'])
+            && (!request.resource.data.get('shareMobile',false) || resource.data.get('requestType','message') == 'mobile'))
+          || (resource.data.status == 'accepted'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['updatedAt','lastMessage']))
+          || (resource.data.status == 'declined' && request.resource.data.status == 'pending'
+            && request.resource.data.requestedBy == phone() && request.resource.data.shareMobile == false)
+        );
       allow delete: if isAdmin()
         || (isActiveMember() && resource.data.participants.hasAny([phone()]));
     }
@@ -267,12 +366,13 @@ service cloud.firestore {
       }
 
       allow read: if isActiveMember() && phone() in dmThread(resource.data.threadId).participants;
-      allow create: if isActiveMember()
+      allow create: if isActiveMember() && validVacancyMessage(request.resource.data, true)
         && request.resource.data.senderPhone == phone()
         && request.resource.data.keys().hasAll(['threadId', 'senderPhone', 'createdAt', 'text'])
         && dmThread(request.resource.data.threadId).status == 'accepted'
         && phone() in dmThread(request.resource.data.threadId).participants;
       allow update: if isActiveMember() && resource.data.senderPhone == phone()
+        && resource.data.get('messageType','') != 'vacancy'
         && phone() in dmThread(resource.data.threadId).participants
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text']);
       allow delete: if isAdmin() || (isActiveMember() && resource.data.senderPhone == phone());

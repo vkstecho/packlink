@@ -2,15 +2,16 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, onAuthStateChanged, RecaptchaVerifier, signInWithPhoneNumber, signOut }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
-  collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot,
+import { initializeFirestore, memoryLocalCache,
+  collection, doc, getDoc, getDocFromServer, getDocsFromServer, getDocs, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot,
   query, where, orderBy, limit, startAfter, startAt, endAt, documentId, serverTimestamp, writeBatch, arrayUnion, arrayRemove, runTransaction }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { getStorage, ref as sref, uploadBytes, getDownloadURL }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js";
 
-import { firebaseConfig, SUPER_ADMIN, WA_CONTACT, practiceContentBaseUrl } from "./config.js";
+import { firebaseConfig, SUPER_ADMIN, practiceContentBaseUrl } from "./config.js";
 import { $, $$, esc, linkify, colors, colorOf, initial, toast, sheet, closeSheet, confirmSheet, fmtTime, shrink } from "./utils.js";
+import { MAX_UPLOAD_SIZE, postGroupPhoto, readGroupPhoto } from "./group-photo.js";
 import { applicationDestination, jobSkills, openJobApplication } from "./job-application.js";
 import { initResume, resetResume } from "./resume.js";
 import { loadRoleSet, roleKey, validatePracticeSet } from "./practice-content.js";
@@ -18,7 +19,7 @@ import { showInterviewPractice } from "./interview-practice.js";
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app); auth.languageCode = "en";
-const db = initializeFirestore(app, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) });
+const db = initializeFirestore(app, { localCache: memoryLocalCache() });
 const storage = getStorage(app);
 
 /* ---------- device remember + PIN / fingerprint ---------- */
@@ -441,12 +442,12 @@ const LD_I18N = {
     eyebrow: "🇮🇳 Made in India · Packaging industry only",
     heroTitle: "Find colleagues.<br><span>Find packaging jobs.</span>",
     lead: "Members-only network for film, converting, printing & plant professionals — not a public job board full of strangers.",
-    statTxt: "Verified members already inside",
+    statTxt: "Members already inside",
     trust1: "See people from your company",
     trust2: "Jobs with skills & urgent hires",
     trust3: "No 1024 member limit",
-    trust4: "Free for verified members",
-    loginOtp: "Log in with OTP",
+    trust4: "Free for members",
+    loginOtp: "Join PackLink / Log in with OTP",
     installApp: "Install app",
     note: "If your number is already registered, OTP works in seconds. Android on Play Store · iOS & Windows via Install.",
     purposeTitle: "Built for packaging people",
@@ -456,7 +457,7 @@ const LD_I18N = {
     card2t: "Jobs that fit the plant",
     card2p: "Hiring & seeking posts with skills, CTC, experience and urgent-hire tags.",
     card3t: "Industry chats",
-    card3p: "Group chat and private messages with verified peers — not open-web applicants.",
+    card3p: "Group chat and private messages with approved members.",
     card4t: "Real plant context",
     card4p: "Profiles with company, plant/city and role — so you know who you are talking to.",
     card5t: "Resume workspace",
@@ -487,7 +488,7 @@ const LD_I18N = {
     shareWa: "Share on WhatsApp",
     shareCopy: "Copy message",
     footerBy: 'by <a href="https://vkstech.com" target="_blank" rel="noopener">VKS Tech</a> · <a href="/privacy.html">Privacy</a>',
-    shareMsg: "PackLink — packaging industry network (members only).\n\n• Find colleagues by company & plant\n• Jobs with skills & urgent hires\n• No 1024 WhatsApp limit\n• Free for verified members\n\nIf your number is already registered, open the link and log in with OTP:\n"
+    shareMsg: "PackLink — packaging industry network (members only).\n\n• Find colleagues by company & plant\n• Jobs with skills & urgent hires\n• No 1024 WhatsApp limit\n• Free for members\n\nIf your number is already registered, open the link and log in with OTP:\n"
   },
   hi: {
     navTag: "पैकेजिंग इंडस्ट्री नेटवर्क",
@@ -496,12 +497,12 @@ const LD_I18N = {
     eyebrow: "🇮🇳 मेड इन इंडिया · केवल पैकेजिंग इंडस्ट्री",
     heroTitle: "सहकर्मी खोजें।<br><span>पैकेजिंग जॉब्स खोजें।</span>",
     lead: "फिल्म, कन्वर्टिंग, प्रिंटिंग और प्लांट प्रोफेशनल्स के लिए मेंबर-ओनली नेटवर्क — अजनबियों वाला आम जॉब बोर्ड नहीं।",
-    statTxt: "वेरिफाइड मेंबर्स पहले से जुड़े हैं",
+    statTxt: "सदस्य पहले से जुड़े हैं",
     trust1: "अपनी कंपनी के लोग देखें",
     trust2: "स्किल और अर्जेंट हायर वाली जॉब्स",
     trust3: "1024 मेंबर की सीमा नहीं",
-    trust4: "वेरिफाइड मेंबर्स के लिए फ्री",
-    loginOtp: "OTP से लॉग इन",
+    trust4: "सदस्यों के लिए मुफ़्त",
+    loginOtp: "पैकलिंक से जुड़ें / OTP लॉग इन",
     installApp: "ऐप इंस्टॉल करें",
     note: "अगर आपका नंबर रजिस्टर्ड है तो OTP सेकंडों में लग जाता है। Android Play Store · iOS और Windows इंस्टॉल से।",
     purposeTitle: "पैकेजिंग वालों के लिए",
@@ -511,7 +512,7 @@ const LD_I18N = {
     card2t: "प्लांट के हिसाब से जॉब्स",
     card2p: "हायरिंग और सीकिंग — स्किल, CTC, अनुभव और अर्जेंट टैग के साथ।",
     card3t: "इंडस्ट्री चैट",
-    card3p: "वेरिफाइड साथियों से ग्रुप और प्राइवेट मैसेज — खुले वेब वाले अजनबी नहीं।",
+    card3p: "स्वीकृत सदस्यों से ग्रुप और निजी चैट करें।",
     card4t: "असली प्लांट कॉन्टेक्स्ट",
     card4p: "प्रोफाइल में कंपनी, प्लांट/शहर और पद — जानें किससे बात हो रही है।",
     card5t: "रिज्यूमे वर्कस्पेस",
@@ -542,7 +543,7 @@ const LD_I18N = {
     shareWa: "WhatsApp पर शेयर",
     shareCopy: "मैसेज कॉपी करें",
     footerBy: '<a href="https://vkstech.com" target="_blank" rel="noopener">VKS Tech</a> द्वारा · <a href="/privacy.html">प्राइवेसी</a>',
-    shareMsg: "PackLink — पैकेजिंग इंडस्ट्री नेटवर्क (केवल मेंबर्स)।\n\n• कंपनी और प्लांट से सहकर्मी खोजें\n• स्किल और अर्जेंट हायर वाली जॉब्स\n• WhatsApp जैसी 1024 लिमिट नहीं\n• वेरिफाइड मेंबर्स के लिए फ्री\n\nअगर आपका नंबर रजिस्टर्ड है तो लिंक खोलें और OTP से लॉग इन करें:\n"
+    shareMsg: "PackLink — पैकेजिंग इंडस्ट्री नेटवर्क (केवल मेंबर्स)।\n\n• कंपनी और प्लांट से सहकर्मी खोजें\n• स्किल और अर्जेंट हायर वाली जॉब्स\n• WhatsApp जैसी 1024 लिमिट नहीं\n• सदस्यों के लिए मुफ़्त\n\nअगर आपका नंबर रजिस्टर्ड है तो लिंक खोलें और OTP से लॉग इन करें:\n"
   }
 };
 
@@ -866,9 +867,7 @@ async function enterAppAfterAuth(phone, existingCred) {
     try {
       if (!sessionStorage.getItem("pl_landed_members")) {
         sessionStorage.setItem("pl_landed_members", "1");
-        setTimeout(() => {
-          try { goToPage("members"); startMembers(); } catch (_) {}
-        }, 80);
+        goToPage("members");
       }
     } catch (_) {}
     if (!existing.pinHash) {
@@ -964,7 +963,9 @@ wireWelcomeVerify();
 
 onAuthStateChanged(auth, async (user) => {
   if (!user) {
+    const signedOutMember = booted;
     teardown();
+    if (signedOutMember) { location.reload(); return; }
     $("#app").classList.add("hide");
     $("#login").classList.add("hide");
     $("#pending")?.classList.add("hide");
@@ -986,27 +987,19 @@ onAuthStateChanged(auth, async (user) => {
     // Don't hang forever on slow Firestore
     let snap = null;
     try {
-      snap = await withTimeout(getDoc(mref), 4000, null);
+      snap = await withTimeout(getDocFromServer(mref), 4000, null);
     } catch (_) { snap = null; }
-    if (phone === SUPER_ADMIN && !(snap && snap.exists && snap.exists())) {
+    if (phone === SUPER_ADMIN && snap && !snap.exists()) {
       try {
         await setDoc(mref, {
           mobile: phone, name: "Admin", company: "", designation: "", department: "",
           role: "admin", active: true, createdAt: serverTimestamp()
         });
-        snap = await withTimeout(getDoc(mref), 3000, null);
+        snap = await withTimeout(getDocFromServer(mref), 3000, null);
       } catch (_) {}
     }
     if (!snap || typeof snap.exists !== "function" || !snap.exists() || snap.data().active === false) {
-      // Not registered / inactive → create access request and show pending screen
-      try {
-        await setDoc(doc(db, "accessRequests", phone), {
-          mobile: phone,
-          requestedAt: serverTimestamp(),
-          status: "pending"
-        }, { merge: true });
-      } catch (_) {}
-      showPending(phone);
+      await showPending(phone);
       showSplash(false);
       return;
     }
@@ -1018,6 +1011,12 @@ onAuthStateChanged(auth, async (user) => {
     }
     booted = true;
     me = { id: phone, ...snap.data() };
+    photoRelease = {};
+    refreshModerationButton();
+    unsubs.push(onSnapshot(doc(db,"releaseFlags","privatePhotos"), snap => {
+      photoRelease = snap.data() || {};
+      refreshModerationButton();
+    }, () => { photoRelease = {}; refreshModerationButton(); }));
     isAdmin = me.role === "admin" || phone === SUPER_ADMIN;
     $("#login").classList.add("hide");
     $("#landing")?.classList.add("hide");
@@ -1056,8 +1055,10 @@ onAuthStateChanged(auth, async (user) => {
         return;
       }
       me = { id: phone, ...d.data() };
+      refreshModerationButton();
       const a = me.role === "admin" || phone === SUPER_ADMIN;
       if (a !== isAdmin) {
+        if (!a && curPage === "admin") goToPage("chat");
         isAdmin = a;
         $("#tabAdmin").classList.toggle("hide", !a);
         $("#chatSettingsBtn")?.classList.toggle("hide", !a);
@@ -1074,41 +1075,86 @@ onAuthStateChanged(auth, async (user) => {
   }
 });
 
-function showPending(phone) {
-  $("#login")?.classList.add("hide");
-  $("#landing")?.classList.add("hide");
-  $("#app")?.classList.add("hide");
-  $("#welcomeVerify")?.classList.add("hide");
-  const pend = $("#pending");
-  if (pend) {
-    pend.classList.remove("hide");
-    const waNum = WA_CONTACT.replace(/\D/g, "");
-    const msg = encodeURIComponent(
-      `Hello Admin, I want to register for PackLink.\n\nMy mobile: ${phone}\n\nI am attaching my current employment proof and Resume.`
-    );
-    const waLink = `https://wa.me/91${waNum}?text=${msg}`;
-    const linkEl = $("#pendingWaLink");
-    if (linkEl) {
-      linkEl.href = waLink;
-      linkEl.textContent = `WhatsApp ${WA_CONTACT}`;
-    }
-    // Watch for approval: when member doc appears, reload into app
-    const unsub = onSnapshot(doc(db, "members", phone), (d) => {
-      if (d.exists() && d.data().active !== false) {
-        unsub();
-        // Re-trigger auth state by forcing a small delay then location reload or re-boot
-        window.location.reload();
-      }
-    });
-    unsubs.push(unsub);
-  } else {
-    // fallback
-    loginErr(`You are not registered in the app. Send WhatsApp to admin ${WA_CONTACT} with current employment proof and Resume.`);
-    signOut(auth);
+const scenarios = {
+  production: "A roll slips during changeover. What would you do? · रोल बदलते समय फिसल गया। आप क्या करेंगे?",
+  quality: "A seal fails inspection. What would you do? · जाँच में सील खराब मिली। आप क्या करेंगे?",
+  supply: "A delivery has the wrong material. What would you do? · डिलीवरी में गलत सामग्री आई। आप क्या करेंगे?"
+};
+async function loadViewerJobs(phone) {
+  const roles = { operator: "Operator · ऑपरेटर", quality: "Quality · गुणवत्ता", maintenance: "Maintenance · रखरखाव", supply: "Supply · आपूर्ति", trainee: "Trainee · प्रशिक्षु" };
+  const schedules = { fullTime: "Full time · पूर्णकालिक", partTime: "Part time · अंशकालिक", apprenticeship: "Apprenticeship · शिक्षुता" };
+  const slots = await Promise.allSettled(Array.from({length: 8}, (_, i) =>
+    getDocFromServer(doc(db, "publicJobSummaries", "slot-" + (i + 1)))));
+  if (auth.currentUser?.phoneNumber !== phone) return;
+  const list = $("#viewerJobs");
+  list.replaceChildren();
+  for (const slot of slots) {
+    const data = slot.status === "fulfilled" && slot.value.data();
+    if (!data?.published || !Object.hasOwn(roles, data.role) || !Object.hasOwn(schedules, data.schedule)) continue;
+    const item = document.createElement("p");
+    item.textContent = roles[data.role] + " · " + schedules[data.schedule];
+    list.append(item);
+  }
+  if (list.childElementCount) {
+    const title = document.createElement("h3");
+    title.textContent = "Public openings · सार्वजनिक रिक्तियाँ";
+    list.prepend(title);
   }
 }
+async function showPending(phone) {
+  for (const id of ["login","landing","app","welcomeVerify"]) $("#" + id).classList.add("hide");
+  $("#pending").classList.remove("hide");
+  const form = $("#joinForm"), status = $("#joinStatus");
+  const request = doc(db, "accessRequests", phone);
+  $("#viewerJobs").replaceChildren();
+  form.hidden = true;
+  form.reset();
+  $("#scenarioPrompt").textContent = "Select an area · क्षेत्र चुनें";
+  status.textContent = "Checking access… · प्रवेश जाँचा जा रहा है…";
+  try {
+    const existing = await getDocFromServer(request);
+    if (existing.exists()) {
+      if (existing.data().status === "pending") void loadViewerJobs(phone);
+      status.textContent = existing.data().status === "pending"
+        ? "Viewer access · दर्शक प्रवेश। Membership review pending · सदस्यता समीक्षा जारी है।"
+        : "Access reviewed · प्रवेश की समीक्षा हो चुकी है।";
+    } else {
+      const [flag, photos] = await Promise.all(["selfJoin","privatePhotos"].map(id =>
+        getDocFromServer(doc(db, "releaseFlags", id))));
+      form.hidden = flag.data()?.enabled !== true || photos.data()?.legacyRetired !== true;
+      status.textContent = form.hidden ? "Self-join is closed · स्व-पंजीकरण बंद है।" : "";
+    }
+  } catch { status.textContent = "Access unavailable. If suspended, return after expiry or ask an app administrator for review. · निलंबन की अवधि पूरी होने पर वापस आएं या प्रशासक से समीक्षा मांगें।"; }
+  form.area.onchange = () => {
+    $("#scenarioPrompt").textContent = scenarios[form.area.value] || "Select an area · क्षेत्र चुनें";
+    form.scenario.value = "";
+  };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const submit = form.querySelector("button");
+    submit.disabled = true;
+    try {
+      await runTransaction(db, async tx => {
+        if (!(await tx.get(request)).exists()) tx.set(request, {
+          mobile: phone, requestedAt: serverTimestamp(), status: "pending",
+          relation: form.relation.value, area: form.area.value, scenario: form.scenario.value
+        });
+      });
+      form.hidden = true;
+      void loadViewerJobs(phone);
+      status.textContent = "Viewer access · दर्शक प्रवेश। Membership review pending · सदस्यता समीक्षा जारी है।";
+    } catch { status.textContent = "Unable to join. Retry when registration is open. · पंजीकरण खुलने पर फिर प्रयास करें।"; }
+    finally { submit.disabled = false; }
+  };
+  unsubs.push(onSnapshot(request, snap => {
+    if (!snap.metadata.fromCache && snap.data()?.status === "approved") {
+      getDocFromServer(doc(db, "members", phone)).then(m => { if (m.exists()) location.reload(); }).catch(() => {});
+    }
+  }, () => {}));
+}
+
 function teardown() {
-  unsubs.forEach((u) => u()); unsubs = []; booted = false; me = null; membersStarted = false;
+  unsubs.forEach((u) => u()); unsubs = []; isAdmin = false; membersMap.clear(); parsed = []; booted = false; me = null; membersStarted = false;
   jobApplicationRun++;
   clearJobPractice();
   setChatMode("group");
@@ -1353,7 +1399,7 @@ document.addEventListener("click", (e) => {
 const titles = { chat: "Chats", members: "Members", jobs: "Jobs", resume: "Resume", profile: "Profile", admin: "Admin" };
 let curPage = "chat";
 function goToPage(p) {
-  if (!p || !titles[p]) return;
+  if (!p || !titles[p] || (p === "admin" && !isAdmin)) return;
   if (p !== "chat" && chatMode === "practice") clearJobPractice();
   curPage = p;
   $$("#tabs button").forEach((x) => x.classList.toggle("on", x.dataset.p === p));
@@ -1407,19 +1453,76 @@ function reactHtml(d, id) {
   return `<div class="reacts">${parts}</div>`;
 }
 
+function vacancyText(english, hindi) {
+  return $("#landing")?.dataset.lang === "hi" ? hindi : english;
+}
+function openVacancy(job) {
+  return !!job && typeof job.title === "string" && !!job.title.trim()
+    && (job.jobKind === undefined || job.jobKind === "hiring")
+    && (job.status === undefined || job.status === "open")
+    && (job.closed === undefined || job.closed === false) && (job.deleted === undefined || job.deleted === false);
+}
+function vacancyMarkup(message) {
+  if (message.messageType !== "vacancy") return null;
+  const id = message.jobId;
+  if (typeof id !== "string" || !id || id.length > 1500 || /[/]/.test(id) || id === "." || id === "..")
+    return esc(vacancyText("Opening unavailable", "रिक्ति उपलब्ध नहीं है"));
+  return `<packlink-vacancy data-job="${esc(id)}"></packlink-vacancy>`;
+}
+// Subscribe by document ID, including for openings outside the Jobs tab's latest 100.
+customElements.define("packlink-vacancy", class extends HTMLElement {
+  connectedCallback() {
+    const heading = document.createElement("strong"), action = document.createElement("button");
+    action.type = "button"; action.className = "btn sm amber"; action.disabled = true;
+    action.textContent = vacancyText("I’m interested", "मुझे रुचि है");
+    heading.textContent = vacancyText("Loading opening…", "रिक्ति लोड हो रही है…");
+    this.replaceChildren(heading, action);
+    const id = this.dataset.job;
+    const unavailable = () => {
+      heading.textContent = vacancyText("Opening unavailable", "रिक्ति उपलब्ध नहीं है");
+      this.available = false;
+      action.disabled = true;
+    };
+    this.stop = onSnapshot(doc(db, "jobs", id), {includeMetadataChanges:true}, snap => {
+      if (snap.metadata.fromCache || !openVacancy(snap.data())) return unavailable();
+      this.available = true;
+      heading.textContent = snap.data().title;
+      action.setAttribute("aria-label", action.textContent + " · " + heading.textContent);
+      action.disabled = savingJobInterests.has(jobInterestKey(me?.id,id));
+    }, unavailable);
+    action.onclick = event => { event.stopPropagation(); handleJobInterest(id, action, true); };
+  }
+  disconnectedCallback() { this.stop?.(); }
+});
+
 function buildNode(id, d, pending) {
   const mine = d.senderPhone === me.id, el = document.createElement("div");
   el.className = "row " + (mine ? "mine" : "other"); el.dataset.id = id; el.dataset.ts = tsOf(d);
-  el.dataset.text = ((d.senderName || "") + " " + (d.text || "") + (d.imageURL ? " photo image" : "")).toLowerCase();
+  el.dataset.text = ((d.senderName || "") + " " + (d.text || "") + (d.photoSize || d.imageURL ? " photo image" : "")).toLowerCase();
   const ms = tsOf(d), time = ms === Number.MAX_SAFE_INTEGER ? "" : fmtTime(ms);
   let body;
   if (d.deleted) body = `<div class="txt gone">🚫 This message was deleted</div>`;
-  else body = (d.imageURL ? `<img class="pic" loading="lazy" src="${esc(d.imageURL)}" alt="photo">` : "") + (d.text ? `<div class="txt">${linkify(d.text)}</div>` : "") + (d.deleted ? "" : reactHtml(d, id));
+  else if (d.messageType === "vacancy") body = vacancyMarkup(d) + reactHtml(d, id);
+  else body = (d.photoSize ? '<button type="button" class="btn sm view-photo">View photo</button>' : d.imageURL ? '<span>Photo awaiting migration</span>' : "") + (d.text ? `<div class="txt">${linkify(d.text)}</div>` : "") + (d.deleted ? "" : reactHtml(d, id));
   const whoLabel = mine ? "" : displayNameOrPhone(d.senderName, d.senderPhone);
   el.innerHTML = `<div class="bub">${mine ? "" : `<div class="who" style="color:${colorOf(d.senderPhone)}">${esc(whoLabel)}</div>`}${body}<div class="meta"><span>${time}</span>${mine ? `<span>${pending ? "🕓" : "✓"}</span>` : ""}</div></div>`;
   el.querySelector(".bub").addEventListener("click", (e) => {
-    if (e.target.closest("a") || e.target.closest(".react")) return;
-    const img = e.target.closest(".pic"); if (img) return sheet(`<img class="full" src="${esc(img.src)}" alt=""><div class="acts"><button class="btn sm ghost" onclick="document.getElementById('scrim').classList.remove('on')">Close</button></div>`);
+    if (e.target.closest("a, .react, packlink-vacancy")) return;
+    const button = e.target.closest(".view-photo");
+    if (button) {
+      const caller = auth.currentUser;
+      button.disabled = true;
+      readGroupPhoto(db, id).then(blob => {
+        if (!button.isConnected || caller !== auth.currentUser) return;
+        sheet('<img class="full" id="groupPhotoView" alt="Group chat photo"><button class="btn sm" id="closePhoto">Close</button>');
+        const image = $("#groupPhotoView"), url = URL.createObjectURL(blob);
+        image.onload = image.onerror = () => URL.revokeObjectURL(url);
+        image.src = url;
+        $("#closePhoto").onclick = closeSheet;
+      }).catch(() => toast("Photo unavailable. Check your chat access and connection."))
+        .finally(() => { button.disabled = false; });
+      return;
+    }
     if (d.deleted) return;
     const canDelete = mine || isAdmin;
     sheet(`<h3>Message options</h3>
@@ -1467,7 +1570,7 @@ function startChat() {
         insertNode(id, d, pending); added = true;
         if (!firstLoad && d.senderPhone !== me.id) {
           newFromOthers++;
-          notifyNewMsg(d.senderName, d.text || (d.imageURL ? "📷 Photo" : "New message"));
+          notifyNewMsg(d.senderName, d.text || (d.photoSize || d.imageURL ? "📷 Photo" : "New message"));
         }
       } else if (ch.type === "modified" || nodes.has(id)) {
         const old = nodes.get(id); if (!old) return;
@@ -1493,7 +1596,10 @@ function startChat() {
       if (newFromOthers && curPage !== "chat") { unread += newFromOthers; setBadge(); }
       else if (curPage === "chat" && stick) markRead();
     }
-  }, (err) => console.error("chat", err)));
+  }, (err) => {
+    if (err.code === "permission-denied") { list.replaceChildren(); nodes.clear(); if ($("#groupPhotoView")) closeSheet(); }
+    else console.error("chat", err);
+  }));
 }
 function applyChatSearch() {
   const q = ($("#cSearch")?.value || "").trim().toLowerCase();
@@ -1549,6 +1655,53 @@ function startChatSettings() {
     applyChatSendLock();
   }, () => {}));
 }
+let photoRelease = {};
+function refreshModerationButton() {
+  const authorized = me && (me.id === SUPER_ADMIN || ["admin","chatModerator"].includes(me.role));
+  $("#moderateBtn").classList.toggle("hide", !authorized || photoRelease.legacyRetired !== true || photoRelease.moderationEnabled !== true);
+}
+$("#moderateBtn")?.addEventListener("click", async () => {
+  if (photoRelease.legacyRetired !== true || photoRelease.moderationEnabled !== true || (!isAdmin && me?.role !== "chatModerator")) return;
+  let directory;
+  try { directory = await getDocsFromServer(collection(db, "members")); }
+  catch { return toast("Could not load current members."); }
+  const choices = directory.docs.map(d => ({...d.data(), id:d.id})).filter(m => m.id !== me.id && m.id !== SUPER_ADMIN && (m.role || "member") === "member");
+  sheet(`<h3>Moderate the group chat</h3>
+    <label>Members (choose up to 25)<select multiple id="modTargets">${choices.map(m =>
+      `<option value="${esc(m.id)}">${esc(displayNameOrPhone(m.name,m.id))}</option>`).join("")}</select></label>
+    <label>Action<select id="modAction"><option value="mute">Mute in group</option>
+    <option value="removeFromChat">Remove from group</option><option value="restoreChat">Restore group access</option>
+    <option value="suspend">Suspend app access temporarily</option><option value="restoreAccount">Restore app access</option></select></label>
+    <label>Suspension duration (hours)<input type="number" id="modHours" min="1" max="168" value="24"></label>
+    <label>Reason<input id="modReason" maxlength="300"></label>
+    <button id="modApply" class="btn">Apply action</button>
+    ${isAdmin ? '<div id="modReviews"></div>' : '<button id="modReview" class="btn">Send for app admin review</button>'}
+    <p role="status" id="modStatus"></p>`);
+  async function apply(data, button) {
+    button.disabled = true;
+    try {
+      const {getFunctions, httpsCallable} = await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-functions.js");
+      await httpsCallable(getFunctions(app, "asia-south1"), "moderateMembers")(data);
+      closeSheet(); toast(data.submitForReview ? "Sent for review" : "Action recorded");
+    } catch (err) { $("#modStatus").textContent = err.message; button.disabled = false; }
+  }
+  for (const button of [$("#modApply"), $("#modReview")].filter(Boolean)) button.onclick = () =>
+    apply({ targets: [...$("#modTargets").selectedOptions].map(o => o.value), action: $("#modAction").value,
+      reason: $("#modReason").value, hours: Number($("#modHours").value), submitForReview: button.id === "modReview" }, button);
+  if (isAdmin) {
+    const list = $("#modReviews");
+    const reviews = await getDocs(query(collection(db,"moderationReviews"),where("status","==","pending"),limit(25)));
+    for (const r of reviews.docs) {
+      const data = r.data(), row = document.createElement("p");
+      row.textContent = `${data.action} · ${data.targets.join(", ")} · ${data.reason} · requested by ${data.actor} `;
+      const approve = document.createElement("button"), decline = document.createElement("button");
+      approve.textContent = "Approve"; decline.textContent = "Decline";
+      approve.onclick = () => apply({action:data.action, targets:data.targets, hours:data.hours, reason:data.reason, reviewId:r.id}, approve);
+      decline.onclick = async () => { try { await updateDoc(r.ref,{status:"declined",reviewedBy:me.id,reviewedAt:serverTimestamp()}); row.remove(); } catch { toast("Review failed"); } };
+      row.append(approve, decline); list.append(row);
+    }
+  }
+});
 $("#chatSettingsBtn")?.addEventListener("click", () => {
   if (!isAdmin) return;
   sheet(`<h3>Chat settings</h3>
@@ -1571,14 +1724,29 @@ $("#chatSettingsBtn")?.addEventListener("click", () => {
   };
 });
 
-async function sendMsg(extra = {}) {
+async function writeChatMessage(fields, threadId = null) {
+  const sender = {senderPhone: me.id, senderName: me.name || me.id, createdAt: serverTimestamp()};
+  if (!threadId) {
+    await addDoc(collection(db, "messages"), {...sender, deleted:false, reactions:{}, ...fields});
+    markRead();
+    return;
+  }
+  const batch = writeBatch(db);
+  batch.set(doc(collection(db,"dmMessages")), {...sender, threadId, ...fields});
+  batch.update(doc(db,"dmThreads",threadId), {
+    lastMessage: fields.messageType === "vacancy" ? "💼" : fields.text.slice(0,120), updatedAt:serverTimestamp()
+  });
+  await batch.commit();
+}
+
+async function sendMsg() {
   if (chatOnlyAdmins && !isAdmin) return toast("Only admins can send messages right now");
   const t = $("#msg").value.trim();
-  if (!t && !extra.imageURL) return;
-  const data = { senderPhone: me.id, senderName: me.name || me.id, createdAt: serverTimestamp(), deleted: false, reactions: {}, ...extra };
+  if (!t) return;
+  const data = {};
   if (t) data.text = t;
   $("#msg").value = ""; autosize();
-  try { await addDoc(collection(db, "messages"), data); markRead(); } catch (e) { toast("Message not sent"); if (t) $("#msg").value = t; }
+  try { await writeChatMessage(data); } catch (e) { toast("Message not sent"); if (t) $("#msg").value = t; }
 }
 const autosize = () => { const m = $("#msg"); m.style.height = "auto"; m.style.height = Math.min(m.scrollHeight, 120) + "px"; };
 $("#msg").addEventListener("input", autosize);
@@ -1588,6 +1756,7 @@ $("#sendBtn").onclick = () => { sendMsg(); $("#msg").focus(); };
 /* Image attach for chat */
 $("#attachBtn")?.addEventListener("click", () => {
   if (chatOnlyAdmins && !isAdmin) return toast("Only admins can send messages right now");
+  if (photoRelease.writersReady !== true) return toast("Photo posting is paused during the update. Text chat is available.");
   $("#chatImgIn")?.click();
 });
 $("#chatImgIn")?.addEventListener("change", async (e) => {
@@ -1602,27 +1771,24 @@ $("#chatImgIn")?.addEventListener("change", async (e) => {
   if (!me?.id) return toast("Not signed in");
   try {
     toast("Uploading photo…");
-    let blob;
-    try {
-      blob = await shrink(f, 1280, 0.82);
-    } catch (shrinkErr) {
-      console.warn("shrink failed, using original", shrinkErr);
-      if (f.size >= 5 * 1024 * 1024) throw new Error("Image too large to upload without compression");
-      blob = f;
-    }
-    if (!blob || blob.size < 10) throw new Error("Empty image data");
-    const name = `${Date.now()}.jpg`;
-    const r = sref(storage, `chat/${me.id}/${name}`);
-    await uploadBytes(r, blob, { contentType: "image/jpeg" });
-    const url = await getDownloadURL(r);
-    await sendMsg({ imageURL: String(url) });
+    const sender = me;
+    let blob = await shrink(f, 1280, 0.82);
+    if (blob.size > MAX_UPLOAD_SIZE) blob = await shrink(f, 960, 0.72);
+    const input = $("#msg"), caption = input.value;
+    if (me?.id !== sender.id) throw new Error("Sign in again.");
+    await postGroupPhoto(db, blob, {
+      senderPhone: sender.id, senderName: sender.name || sender.id, text: caption.trim() || "Group photo · Reopen updated PackLink to view",
+      deleted: false, reactions: {}
+    });
+    if (input.value === caption) { input.value = ""; autosize(); }
+    markRead();
     toast("Photo sent");
   } catch (err) {
     console.error("chat photo upload", err);
     const code = err?.code || "";
     const msg = err?.message || String(err);
     if (code === "storage/unauthorized" || /permission|unauthorized/i.test(msg)) {
-      toast("Upload blocked — deploy storage.rules or check login");
+      toast("Photo blocked. Check your chat access.");
     } else if (code === "storage/canceled") {
       toast("Upload canceled");
     } else if (/network|offline|Failed to fetch/i.test(msg)) {
@@ -1969,7 +2135,7 @@ function openDmThread(threadId) {
       list.innerHTML = snap.docs.map((d) => {
         const m = d.data();
         const mine = m.senderPhone === me.id;
-        return `<div class="row ${mine ? "mine" : "other"}"><div class="bub">${mine ? "" : `<div class="who" style="color:${colorOf(m.senderPhone)}">${esc(m.senderName || "")}</div>`}<div class="txt">${linkify(m.text || "")}</div></div></div>`;
+        return `<div class="row ${mine ? "mine" : "other"}"><div class="bub">${mine ? "" : `<div class="who" style="color:${colorOf(m.senderPhone)}">${esc(m.senderName || "")}</div>`}<div class="txt">${vacancyMarkup(m) ?? linkify(m.text || "")}</div></div></div>`;
       }).join("");
       list.scrollTop = list.scrollHeight;
     },
@@ -1985,7 +2151,7 @@ function openDmThread(threadId) {
             .sort((a, b) => (a.createdAt?.toMillis?.() || 0) - (b.createdAt?.toMillis?.() || 0));
           list.innerHTML = docs.length ? docs.map((m) => {
             const mine = m.senderPhone === me.id;
-            return `<div class="row ${mine ? "mine" : "other"}"><div class="bub">${mine ? "" : `<div class="who" style="color:${colorOf(m.senderPhone)}">${esc(m.senderName || "")}</div>`}<div class="txt">${linkify(m.text || "")}</div></div></div>`;
+            return `<div class="row ${mine ? "mine" : "other"}"><div class="bub">${mine ? "" : `<div class="who" style="color:${colorOf(m.senderPhone)}">${esc(m.senderName || "")}</div>`}<div class="txt">${vacancyMarkup(m) ?? linkify(m.text || "")}</div></div></div>`;
           }).join("") : `<div class="empty">No messages yet. Say hello.</div>`;
           list.scrollTop = list.scrollHeight;
         },
@@ -2001,17 +2167,7 @@ async function sendDmMsg() {
   if (!t) return;
   $("#dmMsg").value = "";
   try {
-    await addDoc(collection(db, "dmMessages"), {
-      threadId: activeDmThreadId,
-      senderPhone: me.id,
-      senderName: me.name || me.id,
-      text: t,
-      createdAt: serverTimestamp()
-    });
-    await updateDoc(doc(db, "dmThreads", activeDmThreadId), {
-      lastMessage: t.slice(0, 120),
-      updatedAt: serverTimestamp()
-    });
+    await writeChatMessage({text:t}, activeDmThreadId);
   } catch (err) {
     console.error(err);
     toast("Message not sent");
@@ -2344,6 +2500,7 @@ function renderMembers() {
     const titleName = displayNameOrPhone(m.name, m.id);
     const sub = [m.company, m.plant, m.designation, m.department].filter(Boolean).join(" · ") || displayPhone(m.mobile || m.id);
     const badges = [
+      m.verifiedProfile === true ? '<span class="tag">Verified profile</span>' : "",
       m.role === "admin" ? '<span class="tag">Admin</span>' : "",
       m.openToWork ? '<span class="work-badge">Open to work</span>' : "",
       m.isHiring ? '<span class="hire-badge">Hiring</span>' : "",
@@ -2525,7 +2682,9 @@ async function openMember(id) {
         <button class="btn sm" id="admSave">Save changes</button>
         <a class="btn sm" href="tel:${esc(id)}" style="text-decoration:none">Call</a>
         <a class="btn sm amber" href="https://wa.me/${esc(String(id).replace(/\D/g, ""))}" target="_blank" rel="noopener" style="text-decoration:none">WhatsApp</a>
-        ${!isSuperM ? `<button class="btn sm ghost" id="mRole">${m.role === "admin" ? "Remove admin" : "Make admin"}</button><button class="btn sm danger" id="mDel">Remove member</button>` : ""}
+        <label><input id="admVerified" type="checkbox" ${id === me.id ? "disabled" : ""} ${m.verifiedProfile === true ? "checked" : ""}> Verified profile</label>
+        ${!isSuperM && me.id === SUPER_ADMIN ? '<label>Role <select id="mRole"><option value="member">Member</option><option value="chatModerator">Chat moderator</option><option value="admin">App admin</option></select></label>' : ""}
+        ${!isSuperM && (me.id === SUPER_ADMIN || (m.role || "member") === "member") ? '<button class="btn sm danger" id="mDel">Remove member</button>' : ""}
         <button class="btn sm ghost" onclick="document.getElementById('scrim').classList.remove('on')">Close</button>
       </div>`);
     $("#admSave").onclick = async () => {
@@ -2533,6 +2692,7 @@ async function openMember(id) {
       if (!name) return toast("Name cannot be empty");
       const data = {
         name,
+        ...(id !== me.id && $("#admVerified").checked !== (m.verifiedProfile === true) ? { verifiedProfile: $("#admVerified").checked } : {}),
         about: ($("#admAbout")?.value || "").trim(),
         company: ($("#admCompany")?.value || "").trim(),
         plant: ($("#admPlant")?.value || "").trim(),
@@ -2559,8 +2719,14 @@ async function openMember(id) {
         toast("Could not save member");
       }
     };
-    if (!isSuperM) {
-      $("#mRole").onclick = () => { closeSheet(); updateDoc(doc(db, "members", id), { role: m.role === "admin" ? "member" : "admin" }).then(() => toast("Role updated")).catch(() => toast("Not allowed")); };
+    if ($("#mRole")) {
+      $("#mRole").value = m.role || "member";
+      $("#mRole").onchange = async e => {
+        try { await updateDoc(doc(db, "members", id), { role: e.target.value }); toast("Role updated"); }
+        catch { toast("Role change denied"); }
+      };
+    }
+    if ($("#mDel")) {
       $("#mDel").onclick = () => confirmSheet("Remove member?", `${m.name || id} will be logged out and can no longer sign in.`, "Remove", async () => {
         try { const b = writeBatch(db); b.delete(doc(db, "members", id)); b.delete(doc(db, "memberPrivate", id)); await b.commit(); toast("Member removed"); } catch { toast("Could not remove"); }
       });
@@ -2598,11 +2764,11 @@ function startPending() {
   if (!isAdmin) return;
   if (pendingUnsub) return;
   pendingUnsub = onSnapshot(
-    query(collection(db, "accessRequests"), orderBy("requestedAt", "desc"), limit(50)),
+    query(collection(db, "accessRequests"), where("status", "==", "pending")),
     (snap) => {
       const rows = snap.docs
         .map((d) => ({ id: d.id, ...d.data() }))
-        .filter((r) => r.status === "pending" && !membersMap.has(r.id));
+        .sort((a,b) => (b.requestedAt?.toMillis?.() || 0) - (a.requestedAt?.toMillis?.() || 0));
       const el = $("#pendingList");
       if (!el) return;
       if (!rows.length) {
@@ -2616,7 +2782,7 @@ function startPending() {
           <div class="av" style="background:${colorOf(mob)}">${esc(initial(mob))}</div>
           <div style="flex:1">
             <div class="t">${esc(mob)}</div>
-            <div class="s">Requested ${esc(when)}</div>
+            <div class="s">Requested ${esc(when)} · ${esc([r.relation,r.area,r.scenario].filter(Boolean).join(" / "))}</div>
           </div>
           <button class="btn sm amber" data-approve="${esc(mob)}">Approve</button>
         </div>`;
@@ -2635,25 +2801,16 @@ document.addEventListener("click", async (e) => {
   btn.disabled = true;
   btn.textContent = "Approving…";
   try {
-    await setDoc(doc(db, "members", mob), {
-      mobile: mob,
-      name: mob,
-      company: "",
-      designation: "",
-      department: "",
-      role: "member",
-      active: true,
-      addedBy: me.id,
-      createdAt: serverTimestamp()
-    }, { merge: true });
-    await updateDoc(doc(db, "accessRequests", mob), { status: "approved", approvedAt: serverTimestamp(), approvedBy: me.id }).catch(() => {});
-    // Open WhatsApp to the user with approval message (no API)
-    const digits = String(mob).replace(/\D/g, "");
-    const text = encodeURIComponent(
-      `Your PackLink login has been approved.\n\nYou can now open the PackLink app and sign in with this mobile number.\n\nWelcome to the packaging professionals network.`
-    );
-    window.open(`https://wa.me/${digits}?text=${text}`, "_blank");
-    toast("Member approved. WhatsApp opened.");
+    await runTransaction(db, async tx => {
+      const member = doc(db, "members", mob), request = doc(db, "accessRequests", mob);
+      const pending = await tx.get(request), existing = await tx.get(member);
+      if (!pending.exists() || pending.data().status !== "pending") return;
+      if (existing.exists() && existing.data().active === false) throw Error("Inactive member");
+      if (!existing.exists()) tx.set(member, { mobile: mob, name: mob, role: "member", active: true,
+        addedBy: me.id, createdAt: serverTimestamp() });
+      tx.update(request, { status: "approved", approvedAt: serverTimestamp(), approvedBy: me.id });
+    });
+    toast("Membership approved");
   } catch (err) {
     toast("Could not approve");
     btn.disabled = false;
@@ -2681,6 +2838,7 @@ function normPhone(v) {
 let parsed = [];
 $("#xlIn").addEventListener("change", async (e) => {
   const f = e.target.files[0]; if (!f) return;
+  if (!isAdmin) return;
   if (!window.XLSX) return toast("Excel reader still loading, try again");
   await startMembers();
   const wb = XLSX.read(await f.arrayBuffer(), { type: "array" });
@@ -2700,6 +2858,7 @@ $("#xlIn").addEventListener("change", async (e) => {
   $("#xlGo")?.addEventListener("click", uploadMembers);
 });
 async function uploadMembers() {
+  if (!isAdmin) return;
   const btn = $("#xlGo"); btn.disabled = true;
   try {
     const rows = parsed.filter((p) => p.mob !== SUPER_ADMIN); let done = 0;
@@ -2733,16 +2892,19 @@ $("#aAdd").onclick = async () => {
 
 /* ---------- admin: Download members Excel ---------- */
 $("#xlDownload")?.addEventListener("click", async () => {
+  if (!isAdmin) return;
   if (!window.XLSX) return toast("Excel library still loading, try again");
   await startMembers();
+  let privateRows;
+  try {
+    // An unfiltered private-directory query requires current app-admin access.
+    const result = await getDocsFromServer(collection(db, "memberPrivate"));
+    privateRows = new Map(result.docs.map(row => [row.id, row.data()]));
+  } catch { return toast("Export requires current app administrator access."); }
   const rows = [];
   for (const m of membersMap.values()) {
     if (m.active === false) continue;
-    let priv = {};
-    try {
-      const p = await getDoc(doc(db, "memberPrivate", m.id));
-      if (p.exists()) priv = p.data();
-    } catch {}
+    const priv = privateRows.get(m.id) || {};
     rows.push({
       "Mobile Number": m.mobile || m.id,
       "Name": m.name || "",
@@ -2849,6 +3011,7 @@ function renderJobs() {
     <div class="f"><span>Posted by ${esc(j.postedByName || j.postedBy)}${j.createdAt?.toMillis ? " · " + fmtTime(j.createdAt.toMillis()) : ""}${icount ? " · " + icount + " interested" : ""}</span></div>
     <div class="acts" style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">${j.contact ? `<a class="btn sm" style="text-decoration:none" href="tel:${esc(j.contact)}">Call</a><a class="btn sm amber" style="text-decoration:none" target="_blank" rel="noopener" href="https://wa.me/${esc(String(j.contact).replace(/\D/g, ""))}">WhatsApp</a>` : ""}
     <button class="btn sm ${interested ? "amber" : "ghost"}" data-interest="${esc(j.id)}" ${saving ? "disabled" : ""}>${interested ? (j.jobKind === "seeking" ? "✓ Interested" : "✓ Interested · Apply") : "I’m interested"}</button>
+    ${openVacancy(j) ? `<button class="btn sm ghost" data-share-vacancy="${esc(j.id)}">${vacancyText("Share in chat","चैट में साझा करें")}</button>` : ""}
     <button class="btn sm ghost" data-poster="${esc(j.id)}">Make poster</button>
     ${(j.postedBy === me?.id || isAdmin) ? `<button class="btn sm ghost" data-del="${esc(j.id)}">Delete</button>` : ""}</div></div>`;
   }).join("") : (jobsData.length
@@ -2871,7 +3034,38 @@ $("#jobsInsightBtn")?.addEventListener("click", () => {
   const focus = $("#jobsInsight")?.dataset.focus || "recent";
   setJobFilter(focus);
 });
+function shareVacancy(job) {
+  if (!openVacancy(job) || !me) return;
+  const groupAllowed = isAdmin || !chatOnlyAdmins;
+  const threads = dmThreads.filter(t => t.status === "accepted" && t.participants.includes(me.id));
+  const groupOption = groupAllowed ? `<option value="">${vacancyText("Group chat","समूह चैट")}</option>` : "";
+  const options = threads.map(t => {
+    const peer = otherParticipant(t);
+    return `<option value="${esc(t.id)}">${esc(membersMap.get(peer)?.name || displayPhone(peer))}</option>`;
+  }).join("");
+  if (!groupOption && !options) return toast(vacancyText("No chat available for sharing", "साझा करने के लिए कोई चैट उपलब्ध नहीं है"));
+  sheet(`<h3>${esc(job.title)}</h3><label class="field">${vacancyText("Share in chat","चैट में साझा करें")}
+    <select id="vacancyDestination">${groupOption}${options}</select></label>
+    <div class="acts"><button id="vacancySend" class="btn amber">${vacancyText("Send opening","रिक्ति भेजें")}</button>
+    <button id="vacancyCancel" class="btn ghost">${vacancyText("Cancel","रद्द करें")}</button></div>`);
+  $("#vacancyCancel").onclick = closeSheet;
+  $("#vacancySend").onclick = async event => {
+    const button = event.currentTarget, threadId = $("#vacancyDestination").value;
+    button.disabled = true;
+    try {
+      await writeChatMessage({messageType:"vacancy",jobId:job.id,text:"Job opening · Reopen updated PackLink / रिक्ति देखने के लिए PackLink फिर खोलें"},threadId);
+      if (!button.isConnected) return;
+      closeSheet(); goToPage("chat"); setChatMode(threadId ? "dm" : "group");
+      if (threadId) openDmThread(threadId); else scrollDown();
+    } catch { toast(vacancyText("Opening unavailable or sharing is restricted", "रिक्ति अनुपलब्ध है या साझा करने की अनुमति नहीं है")); }
+    finally { button.disabled = false; }
+  };
+  $("#vacancyDestination").focus();
+}
+
 $("#jList").addEventListener("click", async (e) => {
+  const share = e.target.closest("[data-share-vacancy]");
+  if (share) return shareVacancy(jobsData.find(j => j.id === share.dataset.shareVacancy));
   const del = e.target.closest("[data-del]");
   if (del) return confirmSheet("Delete job?", "This removes the job for everyone.", "Delete", () => deleteDoc(doc(db, "jobs", del.dataset.del)).catch(() => toast("Not allowed")));
   const poster = e.target.closest("[data-poster]");
@@ -2882,28 +3076,36 @@ $("#jList").addEventListener("click", async (e) => {
   }
   const int = e.target.closest("[data-interest]");
   if (!int || !me) return;
-  const job = jobsData.find((item) => item.id === int.dataset.interest);
-  if (!job) return;
-  const candidate = me;
-  const pendingKey = jobInterestKey(candidate.id, job.id);
+  return handleJobInterest(int.dataset.interest, int, false);
+});
+
+async function handleJobInterest(id, int, fromChat) {
+  if (!me) return;
+  const candidate = me, pendingKey = jobInterestKey(candidate.id, id);
   if (savingJobInterests.has(pendingKey)) return;
-  const seeking = job.jobKind === "seeking";
-  const removeInterest = seeking && Array.isArray(job.interested) && job.interested.includes(candidate.id);
-  const run = seeking ? jobApplicationRun : ++jobApplicationRun;
+  const run = ++jobApplicationRun;
   const isCurrent = () => me?.id === candidate.id && run === jobApplicationRun;
   savingJobInterests.add(pendingKey);
   int.disabled = true;
   try {
-    if (seeking || !Array.isArray(job.interested) || !job.interested.includes(candidate.id)) {
-      await updateDoc(doc(db, "jobs", job.id), {
-        interested: removeInterest ? arrayRemove(candidate.id) : arrayUnion(candidate.id)
+    const ref = doc(db, "jobs", id);
+    const cached = !fromChat && !navigator.onLine && jobsData.find(job => job.id === id && openVacancy(job) && job.interested?.includes(candidate.id));
+    const result = cached ? {job:cached} : await runTransaction(db, async transaction => {
+      const snapshot = await transaction.get(ref);
+      const job = snapshot.exists() && {...snapshot.data(), id};
+      const seeking = !fromChat && job?.jobKind === "seeking";
+      if (!seeking && !openVacancy(job)) return null;
+      const already = Array.isArray(job.interested) && job.interested.includes(candidate.id);
+      if (seeking || !already) transaction.update(ref, {
+        interested: seeking && already ? arrayRemove(candidate.id) : arrayUnion(candidate.id)
       });
-    }
+      return {job, seeking, removed:seeking && already};
+    });
     if (!isCurrent()) return;
-    if (seeking) {
-      toast(removeInterest ? "Removed interest" : "Marked interested");
-      return;
-    }
+    if (!result) return toast(vacancyText("Opening unavailable","रिक्ति उपलब्ध नहीं है"));
+    const {job, seeking, removed} = result;
+    if (seeking) { toast(removed ? "Removed interest" : "Marked interested"); return; }
+    if (fromChat) goToPage("jobs");
     const application = doc(db, "jobs", job.id, "applications", candidate.id);
     openJobApplication(job, candidate, {
       isCurrent,
@@ -2911,7 +3113,7 @@ $("#jList").addEventListener("click", async (e) => {
       openPractice: (apply) => openJobPractice(job, candidate, isCurrent, apply),
       openDraft: () => runTransaction(db, async (transaction) => {
         const opening = (await transaction.get(doc(db, "jobs", job.id))).data();
-        if (!opening || opening.jobKind === "seeking" || !opening.interested?.includes(candidate.id)) {
+        if (!openVacancy(opening) || !opening.interested?.includes(candidate.id)) {
           throw new Error("Opening is no longer available");
         }
         const snapshot = await transaction.get(application);
@@ -2929,11 +3131,14 @@ $("#jList").addEventListener("click", async (e) => {
   } finally {
     savingJobInterests.delete(pendingKey);
     if (me?.id === candidate.id) {
-      const button = $(`#jList [data-interest="${CSS.escape(job.id)}"]`);
+      const button = $(`#jList [data-interest="${CSS.escape(id)}"]`);
       if (button) button.disabled = false;
+      for (const card of document.querySelectorAll(`packlink-vacancy[data-job="${CSS.escape(id)}"]`)) {
+        card.querySelector("button").disabled = !card.available;
+      }
     }
   }
-});
+}
 $("#postJob").onclick = () => {
   sheet(`<h3>Post a job</h3>
    <p style="margin:0 0 12px;font-size:13px;color:var(--muted)">Hiring a person or seeking a role — both are allowed.</p>

@@ -1,0 +1,22 @@
+# PackLink staged release review
+
+The combined branch is for review. Publishing the entire checkout to the live site before historical photos are ready would hide unconverted photos in the updated reader. Keep the current 4.0 client serving during preparation. The object-only check supplied by the owner established a 403 after revocation and retained object visibility in Console. It did not test PackLink membership or the authenticated reader.
+
+## Artifacts and sequence
+
+Use a detached checkout of the reviewed PR head for every component. Compare the active production rules, indexes and callable versions with the intended base before any publish. Preserve the deployed versions and verify recovery of backup data first.
+
+1. Keep selfJoin.enabled, privatePhotos.legacyRetired, privatePhotos.writersReady and privatePhotos.moderationEnabled absent or false under releaseFlags. No notification delivery service or new infrastructure is needed for the admin in-app feed. Keep the default production databases, objects, member roles and records untouched during review.
+2. Validate the isolated reader matrix in PHOTO-ROLLOUT.md, including the authorized reader, outsider, suspended reader and restore. Verify an existing installation refreshes its service worker and web shell. Emulator Chromium runs both pinned 4.0 and new application code with service workers blocked. A compatible data format alone does not establish installed-client uptake.
+3. Prepare the photoParts.bytes index exemption in firestore.indexes.json, preserving unrelated deployed indexes. A combined rollout requires the Firestore and Storage rules, the web client, and the asia-south1 callables setManagerRole (owner authorization change) and moderateMembers (new). Callable source is functions/index.js and functions/moderation.js with functions/package.json. Existing email OTP and admin grant callables need no update. Gate the backend before exposing the new UI.
+4. Only with a verified backup, migration inventory and an approved legacy-photo maintenance window, freeze legacy chat uploads with storage.rules, then publish firestore.rules. Keep the 4.0 web shell in service. Its existing imageURL photos still render while valid. Its uploads and queued imageURL posts now fail, and its old-format access requests fail. Ordinary text and Jobs remain available. Do not begin the freeze until the operator has a tested recovery path and the owner accepts these interruptions.
+5. Follow PHOTO-ROLLOUT.md for additive staged parts, verified full-file digests, version preconditions, frozen delta and reconciliation. Preserve original files, captions, message IDs and imageURL during overlap. Hold the new reader if any historical photo is unresolved. Publish web changes from index.html, css/app.css, js/app.js, js/group-photo.js and sw.js only after reconciliation. Confirm installed and clean clients. Initially keep writersReady false. Enable only after accepting that a 4.0 installation can display the upgrade hint but cannot view a new parts-only photo. Vacancy shares show a bilingual upgrade hint on a 4.0 client and an actionable card on an updated client.
+6. Hold self-join and moderation closed until authorized migration and final retirement of old private links have been independently verified. No retirement is included in this release preparation. The owner must attest legacyRetired before separately enabling either feature.
+
+## Rollback
+
+Before reader cutover retain 4.0 and close all gates. Reconcile concurrent edits before conditionally removing the added photoSize if necessary. Preserve source files and verified parts. Once parts-only posts exist, close writersReady and use a validated parts-capable reader for rollback. Never restore rules that mint new private bearer links. After a token is retired it cannot be restored safely. Stop that batch, retain authenticated retrieval, and repair from verified source bytes. Disabling moderation does not remove existing restrictions and also gates the restore callable. Account for outstanding restrictions before any gate change.
+
+## Independent vacancy-only option
+
+A smaller cut from main can use the vacancy implementation in 6ee1885 plus this branch's fixed bilingual legacy caption and allowlist. Re-test that standalone selection before publishing. It needs the vacancy-specific Firestore rules and web JavaScript/CSS only. It requires no photo, Storage, Functions, onboarding, or elevated-role change. The combined firestore.rules file is inappropriate for this option.

@@ -14,14 +14,16 @@ service firebase.storage {
       return signedIn() && phone() == '+918929397949';
     }
 
-    // Lightweight check: signed-in phone users only.
-    // Membership is enforced in Firestore; storage only gates by auth + path ownership.
     function isUser() {
-      return signedIn();
+      let path = /databases/(default)/documents/members/$(phone());
+      return signedIn() && (isSuperAdmin() || (firestore.exists(path)
+        && firestore.get(path).data.active != false
+        && (firestore.get(path).data.get('suspendedUntil', null) == null
+          || firestore.get(path).data.suspendedUntil <= request.time)));
     }
 
     function isOwnerPath(uid) {
-      return signedIn() && phone() == uid;
+      return isUser() && phone() == uid;
     }
 
     function isImage() {
@@ -32,20 +34,8 @@ service firebase.storage {
       return request.resource.size < 5 * 1024 * 1024;
     }
 
-    // Chat photos: chat/{phone}/{filename}.jpg
-    match /chat/{uid}/{fileName} {
-      allow read: if isUser();
-      // Own path only; under 5MB. Accept image/* and empty/octet-stream (some mobile clients)
-      allow write: if isOwnerPath(uid)
-        && under5MB()
-        && (
-          isImage()
-          || request.resource.contentType == null
-          || request.resource.contentType == 'application/octet-stream'
-        );
-      allow delete: if isOwnerPath(uid) || isSuperAdmin();
-    }
-
+    // Legacy group photo objects are preserved. Private chat clients now read
+    // message-scoped photo parts through Firestore. The default deny covers chat/.
     // Profile avatars: profiles/{phone}/avatar.jpg
     match /profiles/{uid}/{fileName} {
       allow read: if isUser();
