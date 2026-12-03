@@ -1,3 +1,4 @@
+import {createRequire} from "node:module";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -53,7 +54,7 @@ before(async () => {
     ? route.continue() : route.abort());
   await context.route("https://www.gstatic.com/firebasejs/10.12.2/*", async (route) => {
     const name = new URL(route.request().url()).pathname.split("/").pop();
-    await route.fulfill({ path: new URL(`./node_modules/firebase/${name}`, import.meta.url).pathname, contentType: "application/javascript",
+    await route.fulfill({ path: resolve(createRequire(import.meta.url).resolve("firebase/package.json"), "..", name), contentType: "application/javascript",
       headers: { "access-control-allow-origin": "*" } });
   });
   await context.route("https://cdn.sheetjs.com/**", (route) => route.abort());

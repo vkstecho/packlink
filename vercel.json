@@ -1,5 +1,6 @@
 {
   "version": 2,
+  "git": { "deploymentEnabled": { "feature/reviewed-self-join": false } },
   "buildCommand": null,
   "outputDirectory": ".",
   "framework": null,
