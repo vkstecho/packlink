@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { after, before, test } from "node:test";
 import { initializeTestEnvironment, assertFails, assertSucceeds } from "@firebase/rules-unit-testing";
 import {
-  arrayUnion, collection, doc, getDoc, getDocs, query,
+  arrayUnion, collection, doc, getDoc, getDocFromServer, getDocs, query,
   serverTimestamp, setDoc, updateDoc, where
 } from "firebase/firestore";
 
@@ -41,18 +41,28 @@ before(async () => {
 });
 after(async () => env?.cleanup());
 
-test("legacy interest survives concurrent and repeated taps, and candidates cannot change other interests", async () => {
+test("legacy interest toggles preserve other candidates and block duplicates", async () => {
   const legacy = doc(candidate, "jobs", "legacy");
   await Promise.all([
     assertSucceeds(updateDoc(legacy, { interested: arrayUnion(alice) })),
     assertSucceeds(updateDoc(doc(outsider, "jobs", "legacy"), { interested: arrayUnion(carol) })),
     assertSucceeds(updateDoc(legacy, { interested: arrayUnion(alice) }))
   ]);
-  assert.deepEqual(new Set((await getDoc(legacy)).data().interested), new Set([bob, alice, carol]));
-  assert.equal((await getDoc(legacy)).data().interested.length, 3);
-  for (const interested of [[alice], [bob, alice, alice, carol], [bob, carol], [bob, alice, carol, inactive]]) {
+  const original = (await getDocFromServer(legacy)).data().interested;
+  assert.deepEqual(new Set(original), new Set([bob, alice, carol]));
+  assert.equal(original.length, 3);
+
+  // v3.8 writes the complete list when removing or adding its own interest.
+  const peers = original.filter((phone) => phone !== alice);
+  await assertSucceeds(updateDoc(legacy, { interested: peers }));
+  assert.deepEqual((await getDocFromServer(legacy)).data().interested, peers);
+  await assertFails(updateDoc(legacy, { interested: [...peers, alice, alice] }));
+  const restored = [...peers, alice];
+  await assertSucceeds(updateDoc(legacy, { interested: restored }));
+  for (const interested of [[alice], [...restored, alice], [alice, ...peers.slice(1)], [...restored, inactive]]) {
     await assertFails(updateDoc(legacy, { interested }));
   }
+  assert.deepEqual((await getDocFromServer(legacy)).data().interested, restored);
   await assertFails(updateDoc(legacy, { title: "edited by non-poster" }));
   await assertFails(updateDoc(doc(suspended, "jobs", "legacy"), { interested: arrayUnion(inactive) }));
   await assertFails(getDoc(doc(anonymous, "jobs", "legacy")));
@@ -106,10 +116,12 @@ test("DM reads and queries are confined to thread participants", async () => {
   await assertFails(updateDoc(doc(candidate, "dmMessages", "private"), { threadId: "other" }));
 });
 
-test("interview practice is opening-scoped and candidate progress is private", async () => {
+test("private practice and the original draft survive removing and re-adding interest", async () => {
   const opening = (db) => doc(db, "jobs", "practice-private", "practiceContent", "questions");
   const progress = (db, uid = alice) => collection(db, "jobs", "practice-private", "practiceProgress", uid, "answers");
   const answer = (db, uid = alice) => doc(progress(db, uid), "opening_fixture_1_first");
+  const job = doc(candidate, "jobs", "practice-private");
+  const draft = doc(candidate, "jobs", "practice-private", "applications", alice);
   const set = { schemaVersion: 1, revision: 1, id: "fixture", title: { en: "Practice", hi: "अभ्यास" }, questions: [{ id: "first" }] };
   const reply = { text: "Private reply", checks: [0], updatedAt: serverTimestamp() };
   await assertSucceeds(setDoc(doc(recruiter, "jobs", "practice-private"), { title: "Practice", postedBy: bob, createdAt: serverTimestamp() }));
@@ -119,7 +131,7 @@ test("interview practice is opening-scoped and candidate progress is private", a
   await assertFails(setDoc(opening(recruiter), { ...set, schemaVersion: 2 }));
   await assertSucceeds(setDoc(opening(recruiter), set));
   await assertFails(setDoc(answer(candidate), reply));
-  await assertSucceeds(updateDoc(doc(candidate, "jobs", "practice-private"), { interested: arrayUnion(alice) }));
+  await assertSucceeds(updateDoc(job, { interested: arrayUnion(alice) }));
   await assertSucceeds(getDoc(opening(candidate)));
   await assertFails(getDoc(opening(outsider)));
   await assertFails(setDoc(opening(candidate), set));
@@ -129,6 +141,15 @@ test("interview practice is opening-scoped and candidate progress is private", a
   await assertSucceeds(setDoc(answer(candidate), reply));
   assert.equal((await assertSucceeds(getDoc(answer(candidate)))).data().text, reply.text);
   await assertSucceeds(getDocs(progress(candidate)));
+
+  await assertSucceeds(setDoc(draft, { draftOpenedAt: serverTimestamp() }));
+  const originalDraft = (await getDocFromServer(draft)).data();
+  const originalAnswer = (await getDocFromServer(answer(candidate))).data();
+  await assertSucceeds(updateDoc(job, { interested: [] }));
+  await assertFails(getDocFromServer(answer(candidate)));
+  await assertSucceeds(updateDoc(job, { interested: [alice] }));
+  assert.deepEqual((await getDocFromServer(draft)).data(), originalDraft);
+  assert.deepEqual((await getDocFromServer(answer(candidate))).data(), originalAnswer);
   await assertFails(getDoc(answer(recruiter)));
   await assertFails(getDocs(progress(outsider)));
   await assertFails(getDoc(answer(anonymous)));

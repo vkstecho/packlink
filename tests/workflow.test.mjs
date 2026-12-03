@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { after, before, test } from "node:test";
 import { chromium } from "playwright-core";
 import { initializeTestEnvironment } from "@firebase/rules-unit-testing";
-import { collection, doc, getDoc, getDocs, query, setDoc, Timestamp, where } from "firebase/firestore";
+import { collection, doc, getDoc, getDocs, query, setDoc, Timestamp, updateDoc, where } from "firebase/firestore";
 
 const projectId = "demo-packlink";
 const sourceRoot = process.env.PACKLINK_SOURCE_ROOT || fileURLToPath(new URL("../", import.meta.url));
@@ -30,7 +30,7 @@ before(async () => {
       setDoc(doc(admin, "jobs", "flow-legacy"), { ...base, title: "Legacy Metallizer Operator", minQualification: "ITI", experience: "3 years", skills: "Vacuum recovery, roll change", contact: recruiter, interested: [recruiter] }),
       setDoc(doc(admin, "jobs", "flow-no-contact"), { ...base, title: "No contact fixture", jobKind: "hiring" }),
       setDoc(doc(admin, "jobs", "flow-wa"), { ...base, title: "WhatsApp fixture", jobKind: "hiring", application: { channel: "whatsapp", destination: recruiter, instructions: "Mention the shift", resumeRequired: false } }),
-      setDoc(doc(admin, "jobs", "flow-opening"), { ...base, title: "Opening practice fixture", jobKind: "hiring", interested: [phone] }),
+      setDoc(doc(admin, "jobs", "flow-opening"), { ...base, title: "Opening practice fixture", jobKind: "hiring", interested: [recruiter, phone] }),
       setDoc(doc(admin, "jobs", "flow-opening", "practiceContent", "questions"), {
         schemaVersion: 1, revision: 2, id: "opening-fixture",
         title: { en: "Opening set fixture", hi: "विशिष्ट नौकरी के सवाल" },
@@ -260,7 +260,7 @@ test("configured WhatsApp and external links keep the draft open for manual send
   assert.equal(page.url(), `${testOrigin}/`);
 });
 
-test("opening-specific questions restore private progress and Apply opens that exact job", async () => {
+test("opening-specific answers and the same job draft reopen after a legacy interest toggle", async () => {
   await choose("Opening practice fixture");
   await click("jaPractice");
   await page.getByText("Opening-specific practice · Private").waitFor();
@@ -319,7 +319,26 @@ test("opening-specific questions restore private progress and Apply opens that e
   await click("practiceApply");
   await assertStatus("Draft opened");
   assert.match(await page.locator(".job-application-role").innerText(), /Opening practice fixture/);
-  assert.ok((await getDoc(doc(db, "jobs", "flow-opening", "applications", phone))).data().draftOpenedAt);
+  const draft = doc(db, "jobs", "flow-opening", "applications", phone);
+  const firstOpenedAt = (await getDoc(draft)).data().draftOpenedAt;
+  assert.ok(firstOpenedAt);
+  await click("jaClose");
+
+  // The old app sends the entire list when removing the current candidate.
+  const opening = doc(db, "jobs", "flow-opening");
+  await updateDoc(opening, { interested: [recruiter] });
+  const card = job("Opening practice fixture");
+  await card.locator("[data-interest]").filter({ hasText: "I’m interested" }).waitFor();
+  await choose("Opening practice fixture");
+  await click("jaPractice");
+  await page.getByText("Opening-specific practice · Private").waitFor();
+  assert.equal(await page.locator("#practiceReply").inputValue(), "Private shift handover");
+  assert.equal(await page.locator("[data-check]").first().isChecked(), true);
+  await click("practiceApply");
+  await assertStatus("Draft opened");
+  assert.match(await page.locator(".job-application-role").innerText(), /Opening practice fixture/);
+  assert.ok((await getDoc(draft)).data().draftOpenedAt.isEqual(firstOpenedAt));
+  assert.deepEqual((await getDoc(opening)).data().interested, [recruiter, phone]);
   await click("jaClose");
 });
 

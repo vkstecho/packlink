@@ -144,11 +144,11 @@ service cloud.firestore {
     function changesOwnInterest() {
       let before = resource.data.get('interested', []);
       let after = request.resource.data.get('interested', []);
+      // Older clients replace the list when toggling their own interest.
       return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['interested'])
         && after is list && before is list
         && after.removeAll([phone()]) == before.removeAll([phone()])
-        && after.size() <= after.removeAll([phone()]).size() + 1
-        && (resource.data.get('jobKind', 'hiring') == 'seeking' || phone() in after);
+        && after.size() <= after.removeAll([phone()]).size() + 1;
     }
 
     function hiringApplicant(jobId) {
