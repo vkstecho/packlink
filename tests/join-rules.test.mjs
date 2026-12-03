@@ -94,6 +94,18 @@ test("closed gate, idempotent viewer join and a single private admin feed entry"
   await assertSucceeds(
     setDoc(doc(db(owner), "releaseFlags", "selfJoin"), { enabled: true }),
   );
+  await assertFails(join());
+  const flags = {
+    writersReady: true,
+    legacyRetired: true,
+    moderationEnabled: true,
+  };
+  await assertFails(
+    setDoc(doc(db(admin), "releaseFlags", "privatePhotos"), flags),
+  );
+  await assertSucceeds(
+    setDoc(doc(db(owner), "releaseFlags", "privatePhotos"), flags),
+  );
   await Promise.all([join(), join()]);
   for (const who of [owner, admin])
     assert.equal(
@@ -372,16 +384,16 @@ test("synthetic migration preserves source bytes and message identity and rehear
   batch.create(part, { bytes: source, index: 0, createdAt: legacy.createdAt });
   batch.update(
     message,
-    { imageURL: FieldValue.delete(), photoSize: source.length },
+    { photoSize: source.length },
     { lastUpdateTime: before.updateTime },
   );
   await batch.commit();
   const migrated = await message.get();
-  assert.equal(migrated.data().imageURL, undefined);
+  assert.equal(migrated.data().imageURL, legacy.imageURL);
   assert.equal(migrated.data().text, legacy.text);
   assert.deepEqual((await part.get()).data().bytes, source);
   await message.update(
-    { photoSize: FieldValue.delete(), imageURL: legacy.imageURL },
+    { photoSize: FieldValue.delete() },
     { lastUpdateTime: migrated.updateTime },
   );
   assert.deepEqual((await message.get()).data(), legacy);
@@ -391,6 +403,40 @@ test("synthetic migration preserves source bytes and message identity and rehear
   assert.deepEqual((await part.get()).data().bytes, source);
 });
 
+test("stale migration or rollback cannot overwrite a concurrent member edit", async () => {
+  const message = backend.doc("messages/conflict-fixture");
+  await message.set({
+    text: "Original caption",
+    imageURL: "synthetic-existing-reference",
+    createdAt: ServerTimestamp.now(),
+  });
+  const original = await message.get();
+  await message.update({ text: "Edited caption" });
+  await assert.rejects(
+    message.update({ photoSize: 4 }, { lastUpdateTime: original.updateTime }),
+    { code: 9 },
+  );
+  const revised = await message.get();
+  assert.equal(revised.data().photoSize, undefined);
+  await message.update(
+    { photoSize: 4 },
+    { lastUpdateTime: revised.updateTime },
+  );
+  const published = await message.get();
+  await message.update({ text: "Later edit" });
+  const { FieldValue } = await import("firebase-admin/firestore");
+  await assert.rejects(
+    message.update(
+      { photoSize: FieldValue.delete() },
+      { lastUpdateTime: published.updateTime },
+    ),
+    { code: 9 },
+  );
+  const result = (await message.get()).data();
+  assert.equal(result.text, "Later edit");
+  assert.equal(result.imageURL, "synthetic-existing-reference");
+  assert.equal(result.photoSize, 4);
+});
 test("maximum-size group upload commits three parts; a stale sender cannot commit a partial upload", async () => {
   const sender = "+15550103340",
     client = db(sender);
@@ -439,14 +485,57 @@ test("maximum-size group upload commits three parts; a stale sender cannot commi
 
 test("private legacy Storage objects survive cutover while direct SDK reads are denied", async () => {
   const path = "chat/" + admin + "/synthetic.jpg";
-  const original = new Uint8Array([255,216,255,217]);
-  await env.withSecurityRulesDisabled(async context => {
-    await uploadBytes(ref(context.storage(),path),original,{contentType:"image/jpeg"});
+  const original = new Uint8Array([255, 216, 255, 217]);
+  await env.withSecurityRulesDisabled(async (context) => {
+    await uploadBytes(ref(context.storage(), path), original, {
+      contentType: "image/jpeg",
+    });
   });
   for (const who of [admin, mod, viewer]) {
-    await assertFails(getBytes(ref(ctx(who).storage(),path)));
+    await assertFails(getBytes(ref(ctx(who).storage(), path)));
   }
-  await env.withSecurityRulesDisabled(async context => {
-    assert.deepEqual(new Uint8Array(await getBytes(ref(context.storage(),path))),original);
+  await env.withSecurityRulesDisabled(async (context) => {
+    assert.deepEqual(
+      new Uint8Array(await getBytes(ref(context.storage(), path))),
+      original,
+    );
   });
+});
+
+test("closing photo writers preserves reads and ordinary chat, and blocks old and new photo uploads", async () => {
+  const phone = "+15550103990",
+    client = db(phone);
+  await backend.doc("members/" + phone).set({ active: true, role: "member" });
+  const flags = backend.doc("releaseFlags/privatePhotos");
+  await flags.set({
+    writersReady: false,
+    legacyRetired: false,
+    moderationEnabled: true,
+  });
+  const base = {
+    senderPhone: phone,
+    deleted: false,
+    text: "Fixture",
+    createdAt: serverTimestamp(),
+  };
+  await assertSucceeds(setDoc(doc(client, "messages", "cutover-text"), base));
+  await assertFails(
+    setDoc(doc(client, "messages", "cutover-photo"), {
+      ...base,
+      photoSize: 20,
+    }),
+  );
+  await assertFails(
+    setDoc(doc(client, "messages", "cutover-old"), {
+      ...base,
+      imageURL: "fixture-only",
+    }),
+  );
+  await assertFails(
+    uploadBytes(
+      ref(ctx(phone).storage(), "chat/" + phone + "/fixture.jpg"),
+      new Uint8Array([1]),
+    ),
+  );
+  await assertSucceeds(getDocs(collection(client, "messages")));
 });

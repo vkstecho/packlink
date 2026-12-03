@@ -1013,7 +1013,12 @@ onAuthStateChanged(auth, async (user) => {
     }
     booted = true;
     me = { id: phone, ...snap.data() };
-    $("#moderateBtn").classList.toggle("hide", phone !== SUPER_ADMIN && !["admin","chatModerator"].includes(me.role));
+    photoRelease = {};
+    refreshModerationButton();
+    unsubs.push(onSnapshot(doc(db,"releaseFlags","privatePhotos"), snap => {
+      photoRelease = snap.data() || {};
+      refreshModerationButton();
+    }, () => { photoRelease = {}; refreshModerationButton(); }));
     isAdmin = me.role === "admin" || phone === SUPER_ADMIN;
     $("#login").classList.add("hide");
     $("#landing")?.classList.add("hide");
@@ -1052,7 +1057,7 @@ onAuthStateChanged(auth, async (user) => {
         return;
       }
       me = { id: phone, ...d.data() };
-      $("#moderateBtn").classList.toggle("hide", phone !== SUPER_ADMIN && !["admin","chatModerator"].includes(me.role));
+      refreshModerationButton();
       const a = me.role === "admin" || phone === SUPER_ADMIN;
       if (a !== isAdmin) {
         if (!a && curPage === "admin") goToPage("chat");
@@ -1116,8 +1121,9 @@ async function showPending(phone) {
         ? "Viewer access · दर्शक प्रवेश। Membership review pending · सदस्यता समीक्षा जारी है।"
         : "Access reviewed · प्रवेश की समीक्षा हो चुकी है।";
     } else {
-      const flag = await getDocFromServer(doc(db, "releaseFlags", "selfJoin"));
-      form.hidden = flag.data()?.enabled !== true;
+      const [flag, photos] = await Promise.all(["selfJoin","privatePhotos"].map(id =>
+        getDocFromServer(doc(db, "releaseFlags", id))));
+      form.hidden = flag.data()?.enabled !== true || photos.data()?.legacyRetired !== true;
       status.textContent = form.hidden ? "Self-join is closed · स्व-पंजीकरण बंद है।" : "";
     }
   } catch { status.textContent = "Access unavailable. If suspended, return after expiry or ask an app administrator for review. · निलंबन की अवधि पूरी होने पर वापस आएं या प्रशासक से समीक्षा मांगें।"; }
@@ -1608,8 +1614,13 @@ function startChatSettings() {
     applyChatSendLock();
   }, () => {}));
 }
+let photoRelease = {};
+function refreshModerationButton() {
+  const authorized = me && (me.id === SUPER_ADMIN || ["admin","chatModerator"].includes(me.role));
+  $("#moderateBtn").classList.toggle("hide", !authorized || photoRelease.legacyRetired !== true || photoRelease.moderationEnabled !== true);
+}
 $("#moderateBtn")?.addEventListener("click", async () => {
-  if (!isAdmin && me?.role !== "chatModerator") return;
+  if (photoRelease.legacyRetired !== true || photoRelease.moderationEnabled !== true || (!isAdmin && me?.role !== "chatModerator")) return;
   let directory;
   try { directory = await getDocsFromServer(collection(db, "members")); }
   catch { return toast("Could not load current members."); }
@@ -1689,6 +1700,7 @@ $("#sendBtn").onclick = () => { sendMsg(); $("#msg").focus(); };
 /* Image attach for chat */
 $("#attachBtn")?.addEventListener("click", () => {
   if (chatOnlyAdmins && !isAdmin) return toast("Only admins can send messages right now");
+  if (photoRelease.writersReady !== true) return toast("Photo posting is paused during the update. Text chat is available.");
   $("#chatImgIn")?.click();
 });
 $("#chatImgIn")?.addEventListener("change", async (e) => {
@@ -1709,7 +1721,7 @@ $("#chatImgIn")?.addEventListener("change", async (e) => {
     const input = $("#msg"), caption = input.value;
     if (me?.id !== sender.id) throw new Error("Sign in again.");
     await postGroupPhoto(db, blob, {
-      senderPhone: sender.id, senderName: sender.name || sender.id, text: caption.trim(),
+      senderPhone: sender.id, senderName: sender.name || sender.id, text: caption.trim() || "Group photo · Reopen updated PackLink to view",
       deleted: false, reactions: {}
     });
     if (input.value === caption) { input.value = ""; autosize(); }

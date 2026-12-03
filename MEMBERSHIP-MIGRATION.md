@@ -25,6 +25,8 @@ The suites share emulator state and run serially. They seed and clear demo docum
 
 ## Staged migration and rollback
 
+Follow [the phased photo rollout](PHOTO-ROLLOUT.md) for the current release gates and cutover order on the existing project.
+
 1. Keep releaseFlags/selfJoin absent or disabled. Inventory legacy active flags, elevated roles, fixed owner configuration, authorization rules, and private attachment delivery in an approved staging copy. Preserve the branch’s private feed and audit documents. No membership or role backfill is required for ordinary members.
 2. Exercise both rule sets and the moderation callable together in staging. Verify Storage-to-Firestore authorization with staging IAM and the supported Functions runtime. The legacy app stores Firebase download URLs for attachments and avatars. Previously issued bearer URLs can outlive a membership change. Inventory them and validate an authenticated media delivery and token retirement plan before representing revocation as complete. Preserve the underlying files.
 3. Validate both a previously installed client and a clean browser, admin workbook round-trips, real-device OTP, viewers, all elevated roles, and a suspension during an open chat. Account for old persistent browser caches and already-downloaded media. Check that the owner and active admins see the same deduplicated join feed. Phone push requires separately approved delivery infrastructure. This milestone uses the in-app feed.

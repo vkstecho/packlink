@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile, unlink } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { initializeApp, deleteApp } from "firebase-admin/app";
 import { getFirestore } from "firebase-admin/firestore";
@@ -29,6 +31,9 @@ test("landing, no-login demo, phone OTP, contextual questions and limited viewer
     await db
       .doc("members/" + id)
       .set({ active: true, role, name: "Test " + role, company: "Example" });
+  await db
+    .doc("releaseFlags/privatePhotos")
+    .set({ writersReady: true, legacyRetired: true, moderationEnabled: true });
   await db.doc("releaseFlags/selfJoin").set({ enabled: true });
   await db
     .doc("publicJobSummaries/slot-1")
@@ -67,8 +72,19 @@ test("landing, no-login demo, phone OTP, contextual questions and limited viewer
         contentType: "application/javascript",
       }),
     );
+    let installedRelease = false;
+    const releaseSource = (file) =>
+      execFileSync(
+        "git",
+        ["show", "aa5a9e6f2984f6941cd3d8df46ae6519a2eaf576:" + file],
+        { cwd: root, encoding: "utf8" },
+      );
     await context.route(/\/js\/app\.js\?v=/, async (route) => {
-      const app = (await readFile(new URL("js/app.js", root), "utf8"))
+      const app = (
+        installedRelease
+          ? releaseSource("js/app.js")
+          : await readFile(new URL("js/app.js", root), "utf8")
+      )
         .replace(
           "getAuth, onAuthStateChanged",
           "getAuth, connectAuthEmulator, onAuthStateChanged",
@@ -228,13 +244,11 @@ test("landing, no-login demo, phone OTP, contextual questions and limited viewer
       () =>
         document.createElement("canvas").toDataURL("image/jpeg").split(",")[1],
     );
-    await page
-      .locator("#chatImgIn")
-      .setInputFiles({
-        name: "fixture.jpg",
-        mimeType: "image/jpeg",
-        buffer: Buffer.from(jpeg, "base64"),
-      });
+    await page.locator("#chatImgIn").setInputFiles({
+      name: "fixture.jpg",
+      mimeType: "image/jpeg",
+      buffer: Buffer.from(jpeg, "base64"),
+    });
     await page.getByText("Photo sent", { exact: true }).waitFor();
     await page.locator(".view-photo").first().click();
     await page.waitForFunction(
@@ -268,6 +282,125 @@ test("landing, no-login demo, phone OTP, contextual questions and limited viewer
       (await db.doc("groupChatRestrictions/" + viewer).get()).exists,
       false,
     );
+
+    // Both real renderers consume the same synthetic message during the compatibility window.
+    const legacyPath = "/synthetic-photo-fixture.jpg",
+      bytes = Buffer.from(jpeg, "base64");
+    let legacyRequests = 0;
+    await context.route(origin + legacyPath, (route) => {
+      legacyRequests++;
+      return route.fulfill({ body: bytes, contentType: "image/jpeg" });
+    });
+    const fixture = db.collection("messages").doc(),
+      createdAt = new Date();
+    const oldFields = {
+      senderPhone: mod,
+      createdAt,
+      deleted: false,
+      text: "Original fixture caption",
+      imageURL: origin + legacyPath,
+      reactions: {},
+    };
+    await fixture.set(oldFields);
+    const batch = db.batch();
+    batch.create(fixture.collection("photoParts").doc("0"), {
+      bytes,
+      index: 0,
+      createdAt,
+    });
+    batch.update(
+      fixture,
+      { photoSize: bytes.length },
+      { lastUpdateTime: (await fixture.get()).updateTime },
+    );
+    await batch.commit();
+    const closed = {
+      writersReady: false,
+      legacyRetired: false,
+      moderationEnabled: false,
+    };
+    await db.doc("releaseFlags/privatePhotos").set(closed);
+    await page.locator("#moderateBtn").waitFor({ state: "hidden" });
+    const credential = await page.evaluate(() =>
+      window.testAuth.currentUser.getIdToken(),
+    );
+    const closedCall = await fetch(
+      "http://127.0.0.1:5001/demo-packlink/asia-south1/moderateMembers",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer " + credential,
+        },
+        body: JSON.stringify({
+          data: {
+            action: "suspend",
+            targets: [viewer],
+            hours: 1,
+            reason: "Synthetic closed-gate test",
+          },
+        }),
+      },
+    );
+    assert.equal((await closedCall.json()).error.status, "FAILED_PRECONDITION");
+    assert.equal(
+      (await db.doc("members/" + viewer).get()).data().suspendedUntil,
+      null,
+    );
+    await page.locator(`.row[data-id="${fixture.id}"] .view-photo`).click();
+    await page.waitForFunction(
+      () => document.querySelector("#groupPhotoView")?.naturalWidth > 0,
+    );
+    assert.equal(legacyRequests, 0);
+    await page.locator("#closePhoto").click();
+    await page.locator("#attachBtn").click();
+    await page.getByText(/Photo posting is paused/).waitFor();
+    installedRelease = true;
+    const shellName = "synthetic-installed-" + randomUUID() + ".html";
+    const shellFile = new URL(shellName, root);
+    await writeFile(shellFile, releaseSource("index.html"), { flag: "wx" });
+    try {
+      await page.goto(origin + "/" + shellName);
+    } finally {
+      await unlink(shellFile);
+    }
+    await page
+      .locator("#app:visible, #welcomeVerify:visible")
+      .first()
+      .waitFor();
+    if (await page.locator("#wvSkip").isVisible())
+      await page.locator("#wvSkip").click();
+    if (!(await page.locator("#app").isVisible()))
+      throw Error(
+        "Installed release did not open; visible state: " +
+          (await page
+            .locator("section:visible")
+            .evaluateAll((els) => els.map((el) => el.id).join(","))),
+      );
+    await page.locator('#tabs [data-p="chat"]').click();
+    await page.waitForFunction(
+      (id) =>
+        document.querySelector(`.row[data-id="${id}"] img.pic`)?.naturalWidth >
+        0,
+      fixture.id,
+    );
+    assert.ok(legacyRequests > 0);
+    await page
+      .locator("#chatList")
+      .getByText("Group photo · Reopen updated PackLink to view", {
+        exact: true,
+      })
+      .first()
+      .waitFor();
+    await page.locator("#msg").fill("4.0 text during photo cutover");
+    await page.locator("#sendBtn").click();
+    await page
+      .locator("#chatList")
+      .getByText("4.0 text during photo cutover", { exact: true })
+      .first()
+      .waitFor();
+    assert.equal((await fixture.get()).data().imageURL, oldFields.imageURL);
+    assert.equal((await fixture.get()).data().text, oldFields.text);
   } finally {
     await browser.close();
     await deleteApp(server);

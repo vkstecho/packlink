@@ -49,11 +49,20 @@ exports.moderate = async function moderate(
   return db.runTransaction(async (tx) => {
     const profiles = db.collection("members");
     const quota = db.collection("moderationQuota").doc(actor);
-    const [caller, history, ...members] = await tx.getAll(
+    const [release, caller, history, ...members] = await tx.getAll(
+      db.collection("releaseFlags").doc("privatePhotos"),
       profiles.doc(actor),
       quota,
       ...ids.map((id) => profiles.doc(id)),
     );
+    if (
+      release.data()?.legacyRetired !== true ||
+      release.data()?.moderationEnabled !== true
+    )
+      reject(
+        "failed-precondition",
+        "Moderation is closed for the photo migration.",
+      );
     const now = caller.readTime;
     const profile = caller.data() || {};
     const admin = actor === owner || profile.role === "admin";

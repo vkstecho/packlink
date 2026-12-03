@@ -92,13 +92,16 @@ service cloud.firestore {
       return isActiveMember() && (!groupRestricted() ||
         get(/databases/$(database)/documents/groupChatRestrictions/$(phone())).data.action != 'removeFromChat');
     }
+    function photoRelease() {
+      return get(/databases/$(database)/documents/releaseFlags/privatePhotos).data;
+    }
     match /messages/{msgId} {
       allow read: if groupVisible();
 
       allow create: if isActiveMember() && !groupRestricted()
         && !request.resource.data.keys().hasAny(['imageURL'])
         && (!request.resource.data.keys().hasAny(['photoSize']) || (
-          request.resource.data.photoSize is int && request.resource.data.photoSize > 0
+          photoRelease().get('writersReady',false) == true && request.resource.data.photoSize is int && request.resource.data.photoSize > 0
           && request.resource.data.photoSize <= 2359296 && request.resource.data.createdAt == request.time))
         && request.resource.data.senderPhone == phone()
         && request.resource.data.keys().hasAll(['senderPhone', 'createdAt', 'deleted'])
@@ -271,6 +274,7 @@ service cloud.firestore {
     match /accessRequests/{uid} {
       allow create: if isOwner(uid) && !memberExists(uid)
         && get(/databases/$(database)/documents/releaseFlags/selfJoin).data.enabled == true
+        && photoRelease().get('legacyRetired',false) == true
         && request.resource.data.keys().hasOnly(['mobile','status','requestedAt','relation','area','scenario'])
         && request.resource.data.mobile == phone() && request.resource.data.status == 'pending'
         && request.resource.data.requestedAt == request.time
@@ -283,13 +287,18 @@ service cloud.firestore {
         && !existsAfter(/databases/$(database)/documents/members/$(uid)));
     }
 
+    match /releaseFlags/privatePhotos {
+      allow get: if signedIn();
+      allow write: if isSuperAdmin();
+    }
     match /releaseFlags/selfJoin {
       allow get: if signedIn();
       allow write: if isSuperAdmin();
     }
     match /moderationReviews/{id} {
       allow read: if isAdmin();
-      allow update: if isAdmin() && resource.data.status == 'pending'
+      allow update: if isAdmin() && photoRelease().get('legacyRetired',false) == true
+        && photoRelease().get('moderationEnabled',false) == true && resource.data.status == 'pending'
         && request.resource.data.status == 'declined' && request.resource.data.reviewedBy == phone()
         && request.resource.data.reviewedAt == request.time && request.resource.data.diff(resource.data)
           .affectedKeys().hasOnly(['status','reviewedBy','reviewedAt']);

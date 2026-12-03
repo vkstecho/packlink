@@ -9,7 +9,12 @@ const day = 86400000;
 function fixture() {
   let time = 100 * day,
     next = 0;
-  const state = new Map();
+  const state = new Map([
+    [
+      "releaseFlags/privatePhotos",
+      { legacyRetired: true, moderationEnabled: true },
+    ],
+  ]);
   for (const [phone, role] of [
     [admin, "admin"],
     [mod, "chatModerator"],
@@ -134,4 +139,24 @@ test("restoring other accounts uses the same rolling limit as suspension", async
     code: "resource-exhausted",
   });
   await f.run(admin, [ids[5]], "restoreAccount");
+});
+
+test("missing, premature and rolled-back release gates block all moderator actions atomically", async () => {
+  const f = fixture();
+  for (const flags of [
+    null,
+    { moderationEnabled: true },
+    { legacyRetired: true },
+    { legacyRetired: false, moderationEnabled: true },
+  ]) {
+    f.state.set("releaseFlags/privatePhotos", flags);
+    for (const action of ["suspend", "restoreChat", "removeFromChat"])
+      await assert.rejects(f.run(mod, [ids[0]], action), {
+        code: "failed-precondition",
+      });
+  }
+  assert.equal(
+    [...f.state.keys()].some((k) => k.startsWith("moderationAudit/")),
+    false,
+  );
 });
