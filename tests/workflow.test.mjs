@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile, unlink } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, before, test } from "node:test";
@@ -17,8 +18,8 @@ const recruiter = "+15550001012";
 const testOrigin = process.env.PACKLINK_TEST_ORIGIN || "http://127.0.0.1:5000";
 const authOrigin = process.env.PACKLINK_TEST_AUTH_ORIGIN || "http://127.0.0.1:9099";
 let env, browser, page, db;
-let legacyReader = false;
-const legacySource = file => execFileSync("git", ["show","aa5a9e6f2984f6941cd3d8df46ae6519a2eaf576:"+file], {cwd:sourceRoot, encoding:"utf8"});
+let legacyReader = false, legacyRevision = "aa5a9e6f2984f6941cd3d8df46ae6519a2eaf576";
+const legacySource = file => execFileSync("git", ["show",legacyRevision+":"+file], {cwd:sourceRoot, encoding:"utf8"});
 const errors = [];
 const legacyContactRequests = [];
 
@@ -52,12 +53,12 @@ before(async () => {
   db = env.authenticatedContext(phone, { phone_number: phone }).firestore();
   browser = await chromium.launch({ executablePath: "/usr/bin/chromium", headless: !manualPreview, args: ["--no-sandbox", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] });
   const context = await browser.newContext({ serviceWorkers: "block", acceptDownloads: true });
-  const localOrigins = new Set([testOrigin, authOrigin, `http://127.0.0.1:${firestorePort}`]);
+  const localOrigins = new Set([testOrigin, authOrigin, "http://127.0.0.1:9199", `http://127.0.0.1:${firestorePort}`]);
   await context.route("**/*", (route) => localOrigins.has(new URL(route.request().url()).origin)
     ? route.continue() : route.abort());
   await context.route("https://www.gstatic.com/firebasejs/10.12.2/*", async (route) => {
     const name = new URL(route.request().url()).pathname.split("/").pop();
-    await route.fulfill({ path: new URL(`./node_modules/firebase/${name}`, import.meta.url).pathname, contentType: "application/javascript",
+    await route.fulfill({ path: resolve(createRequire(import.meta.url).resolve("firebase/package.json"),"..",name), contentType: "application/javascript",
       headers: { "access-control-allow-origin": "*" } });
   });
   await context.route("https://cdn.sheetjs.com/**", (route) => route.abort());
@@ -65,9 +66,10 @@ before(async () => {
     const app = (legacyReader ? legacySource("js/app.js") : await readFile(resolve(sourceRoot, "js/app.js"), "utf8"))
       .replace("getAuth, onAuthStateChanged", "getAuth, connectAuthEmulator, onAuthStateChanged")
       .replace("import { initializeFirestore,", "import { connectFirestoreEmulator, initializeFirestore,")
-      .replace("initializeApp(firebaseConfig)", 'initializeApp({ ...firebaseConfig, projectId: "demo-packlink" })')
+      .replace("initializeApp(firebaseConfig)", 'initializeApp({ ...firebaseConfig, projectId: "demo-packlink", storageBucket:"demo-packlink.appspot.com" })')
       .replace('auth.languageCode = "en";', `auth.languageCode = "en"; connectAuthEmulator(auth, "${authOrigin}", { disableWarnings: true }); auth.settings.appVerificationDisabledForTesting = true; window.testAuth = auth;`)
-      .replace("const storage = getStorage(app);", `connectFirestoreEmulator(db, "127.0.0.1", ${firestorePort}); const storage = getStorage(app);`);
+      .replace("import { getStorage,", "import { connectStorageEmulator, getStorage,")
+      .replace("const storage = getStorage(app);", `connectFirestoreEmulator(db, "127.0.0.1", ${firestorePort}); const storage = getStorage(app); connectStorageEmulator(storage,"127.0.0.1",9199);`);
     await route.fulfill({ body: app, contentType: "application/javascript" });
   });
   await context.addInitScript((candidate) => {
@@ -465,10 +467,19 @@ test("app admin edits a standard member through the directory without an elevati
   assert.equal((await getDoc(doc(db,"members",recruiter))).data().name,"Reviewed colleague");
 });
 
+async function openShippedClient() {
+  legacyReader = true;
+  const filename = "fixture-shell-"+process.pid+"-"+legacyRevision+".html";
+  const shell = resolve(sourceRoot,filename);
+  await writeFile(shell,legacySource("index.html"),{flag:"wx"});
+  try { await page.goto(testOrigin+"/"+filename); } finally { await unlink(shell); }
+  await page.locator("#app:visible,#welcomeVerify:visible").first().waitFor();
+  if (await page.locator("#wvSkip").isVisible()) await click("wvSkip");
+}
+
 test("PackLink 4.0 reads the shared vacancy caption, sends text and displays an existing group photo", async () => {
   legacyReader = true;
-  await page.route(testOrigin+"/", route => route.fulfill({body:legacySource("index.html"),contentType:"text/html"}));
-  await page.goto(testOrigin);
+  await openShippedClient();
   await page.locator('#tabs button[data-p="chat"]').click();
   await page.locator("#chatList").getByText("Job opening · Reopen updated PackLink / रिक्ति देखने के लिए PackLink फिर खोलें",{exact:true}).waitFor();
   await page.locator('.row[data-id="legacy-photo"] img.pic').scrollIntoViewIfNeeded();
@@ -477,4 +488,16 @@ test("PackLink 4.0 reads the shared vacancy caption, sends text and displays an 
   await click("sendBtn");
   await page.locator("#chatList").getByText("Legacy client chat fixture",{exact:true}).waitFor();
   assert.equal(await page.locator("packlink-vacancy").count(),0);
+});
+
+test("shipped 4.1 client posts and opens a synthetic group photo under the candidate rules", async () => {
+  legacyRevision = "9a03831589c4078dcffe8c1c221ee7934934af5a";
+  await openShippedClient();
+  await page.locator('#tabs button[data-p="chat"]').click();
+  const file = page.waitForEvent("filechooser");
+  await click("attachBtn");
+  await (await file).setFiles(resolve(sourceRoot,"Assets/icon-96.png"));
+  const photo = page.locator('#chatList img.pic[src^="http://127.0.0.1:9199/"]').last();
+  await photo.scrollIntoViewIfNeeded();
+  await page.waitForFunction(() => [...document.querySelectorAll('#chatList img.pic')].some(img=>img.src.startsWith("http://127.0.0.1:9199/") && img.naturalWidth>0));
 });
