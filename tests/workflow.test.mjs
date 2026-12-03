@@ -455,6 +455,7 @@ test("PackLink 4.0 reads the shared vacancy caption, sends text and displays an 
   await page.goto(testOrigin);
   await page.locator('#tabs button[data-p="chat"]').click();
   await page.locator("#chatList").getByText("Job opening · Reopen updated PackLink / रिक्ति देखने के लिए PackLink फिर खोलें",{exact:true}).waitFor();
+  await page.locator('.row[data-id="legacy-photo"] img.pic').scrollIntoViewIfNeeded();
   await page.waitForFunction(() => document.querySelector('.row[data-id="legacy-photo"] img.pic')?.naturalWidth > 0);
   await page.locator("#msg").fill("Legacy client chat fixture");
   await click("sendBtn");

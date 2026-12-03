@@ -386,7 +386,7 @@ if (document.readyState === "loading") {
 }
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("/sw.js?v=5").then((reg) => {
+    navigator.serviceWorker.register("/sw.js?v=4.1").then((reg) => {
       try { reg.update(); } catch (_) {}
     }).catch(() => {});
   });
