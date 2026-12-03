@@ -13,6 +13,7 @@
       "**/.*",
       "**/node_modules/**",
       "**/*.md",
+      "tests/**",
       "packlink-github.zip",
       "firestore.rules",
       "storage.rules",

@@ -1,10 +1,20 @@
 /* PackLink service worker – network-first shell so deploys apply quickly */
-const CACHE = "packlink-v3";
+const CACHE = "packlink-v5";
 const SHELL = [
   "/",
   "/index.html",
   "/css/app.css",
-  "/js/app.js",
+  "/js/app.js?v=4.0",
+  "/js/job-application.js",
+  "/js/interview-practice.js",
+  "/js/practice-recordings.js",
+  "/js/practice-content.js",
+  "/js/practice-demo.js",
+  "/practice-demo.html",
+  "/practice/metallizer-operator.json",
+  "/practice/packaging-operator.json",
+  "/js/resume.js",
+  "/js/resume-templates.js",
   "/js/config.js",
   "/js/utils.js",
   "/manifest.json",
@@ -21,7 +31,7 @@ self.addEventListener("install", (e) => {
 self.addEventListener("activate", (e) => {
   e.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))
+      Promise.all(keys.filter((k) => /^packlink-v\d+$/.test(k) && k !== CACHE).map((k) => caches.delete(k)))
     ).then(() => self.clients.claim())
   );
 });
@@ -30,7 +40,7 @@ function isShell(url) {
   const p = url.pathname;
   return (
     p === "/" ||
-    p === "/index.html" ||
+    p === "/index.html" || p === "/practice-demo.html" || p.startsWith("/practice/") ||
     p.startsWith("/js/") ||
     p.startsWith("/css/") ||
     p === "/manifest.json"

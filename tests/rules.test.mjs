@@ -1,0 +1,158 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { after, before, test } from "node:test";
+import { initializeTestEnvironment, assertFails, assertSucceeds } from "@firebase/rules-unit-testing";
+import {
+  arrayUnion, collection, doc, getDoc, getDocFromServer, getDocs, query,
+  serverTimestamp, setDoc, updateDoc, where
+} from "firebase/firestore";
+
+const alice = "+15550001001";
+const bob = "+15550001002";
+const carol = "+15550001003";
+const inactive = "+15550001004";
+const projectId = "demo-packlink";
+const sourceRoot = process.env.PACKLINK_SOURCE_ROOT || fileURLToPath(new URL("../", import.meta.url));
+const firestorePort = Number(process.env.PACKLINK_TEST_FIRESTORE_PORT || 8080);
+let env, candidate, recruiter, outsider, suspended, anonymous;
+
+before(async () => {
+  env = await initializeTestEnvironment({
+    projectId,
+    firestore: { host: "127.0.0.1", port: firestorePort, rules: await readFile(resolve(sourceRoot, "firestore.rules"), "utf8") }
+  });
+  await env.clearFirestore();
+  const member = (phone) => env.authenticatedContext(phone, { phone_number: phone }).firestore();
+  [candidate, recruiter, outsider, suspended] = [alice, bob, carol, inactive].map(member);
+  anonymous = env.unauthenticatedContext().firestore();
+  await env.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await Promise.all([
+      ...[alice, bob, carol, inactive].map((phone) => setDoc(doc(db, "members", phone), { active: phone !== inactive })),
+      setDoc(doc(db, "jobs", "legacy"), { title: "Legacy operator", postedBy: bob, interested: [bob], contact: "+15550001002" }),
+      setDoc(doc(db, "jobs", "seeking"), { title: "Seeking operator", postedBy: bob, jobKind: "seeking", interested: [alice] }),
+      setDoc(doc(db, "dmThreads", "private"), { participants: [alice, bob], status: "accepted" }),
+      setDoc(doc(db, "dmThreads", "other"), { participants: [bob, carol], status: "accepted" }),
+      setDoc(doc(db, "dmMessages", "private"), { threadId: "private", senderPhone: alice, text: "fixture", createdAt: serverTimestamp() })
+    ]);
+  });
+});
+after(async () => env?.cleanup());
+
+test("legacy interest toggles preserve other candidates and block duplicates", async () => {
+  const legacy = doc(candidate, "jobs", "legacy");
+  await Promise.all([
+    assertSucceeds(updateDoc(legacy, { interested: arrayUnion(alice) })),
+    assertSucceeds(updateDoc(doc(outsider, "jobs", "legacy"), { interested: arrayUnion(carol) })),
+    assertSucceeds(updateDoc(legacy, { interested: arrayUnion(alice) }))
+  ]);
+  const original = (await getDocFromServer(legacy)).data().interested;
+  assert.deepEqual(new Set(original), new Set([bob, alice, carol]));
+  assert.equal(original.length, 3);
+
+  // v3.8 writes the complete list when removing or adding its own interest.
+  const peers = original.filter((phone) => phone !== alice);
+  await assertSucceeds(updateDoc(legacy, { interested: peers }));
+  assert.deepEqual((await getDocFromServer(legacy)).data().interested, peers);
+  await assertFails(updateDoc(legacy, { interested: [...peers, alice, alice] }));
+  const restored = [...peers, alice];
+  await assertSucceeds(updateDoc(legacy, { interested: restored }));
+  for (const interested of [[alice], [...restored, alice], [alice, ...peers.slice(1)], [...restored, inactive]]) {
+    await assertFails(updateDoc(legacy, { interested }));
+  }
+  assert.deepEqual((await getDocFromServer(legacy)).data().interested, restored);
+  await assertFails(updateDoc(legacy, { title: "edited by non-poster" }));
+  await assertFails(updateDoc(doc(suspended, "jobs", "legacy"), { interested: arrayUnion(inactive) }));
+  await assertFails(getDoc(doc(anonymous, "jobs", "legacy")));
+  await assertSucceeds(updateDoc(doc(candidate, "jobs", "seeking"), { interested: [] }));
+});
+
+test("recruiter application channels are validated and legacy posts remain writable", async () => {
+  const basic = { title: "Position", createdAt: serverTimestamp(), postedBy: bob };
+  const application = { instructions: "Attach PDF", resumeRequired: true };
+  for (const [channel, destination] of [["whatsapp", "+15550001002"], ["email", "jobs@example.com"], ["link", "https://example.com/apply"]]) {
+    await assertSucceeds(setDoc(doc(recruiter, "jobs", channel), { ...basic, application: { ...application, channel, destination } }));
+  }
+  await assertSucceeds(updateDoc(doc(recruiter, "jobs", "legacy"), { title: "Updated legacy operator" }));
+  await assertFails(setDoc(doc(recruiter, "jobs", "invalid"), {
+    ...basic, application: { ...application, channel: "link", destination: "javascript:alert(1)" }
+  }));
+  await assertFails(setDoc(doc(recruiter, "jobs", "forged"), { ...basic, interested: [alice] }));
+});
+
+test("draft and sent timestamps are private, incremental, and candidate-only", async () => {
+  const application = doc(candidate, "jobs", "legacy", "applications", alice);
+  const data = { draftOpenedAt: serverTimestamp() };
+  await assertFails(setDoc(doc(recruiter, "jobs", "legacy", "applications", alice), data));
+  await assertFails(setDoc(doc(candidate, "jobs", "email", "applications", alice), data));
+  await assertFails(setDoc(doc(candidate, "jobs", "seeking", "applications", alice), data));
+  await assertFails(setDoc(application, { ...data, sentAt: serverTimestamp() }));
+  await assertSucceeds(setDoc(application, data));
+  assert.equal((await getDoc(application)).data().sentAt, undefined);
+  await assertFails(getDoc(doc(recruiter, "jobs", "legacy", "applications", alice)));
+  await assertFails(getDocs(collection(candidate, "jobs", "legacy", "applications")));
+  await assertSucceeds(updateDoc(application, { sentAt: serverTimestamp() }));
+  assert.ok((await getDoc(application)).data().sentAt);
+  await assertFails(updateDoc(application, { sentAt: serverTimestamp() }));
+  await assertFails(updateDoc(application, { draftOpenedAt: serverTimestamp() }));
+});
+
+test("DM reads and queries are confined to thread participants", async () => {
+  await assertSucceeds(getDoc(doc(candidate, "dmThreads", "private")));
+  await assertSucceeds(getDoc(doc(candidate, "dmMessages", "private")));
+  await assertSucceeds(getDocs(query(collection(candidate, "dmThreads"), where("participants", "array-contains", alice))));
+  await assertSucceeds(getDocs(query(collection(candidate, "dmMessages"), where("threadId", "==", "private"))));
+  await assertSucceeds(getDoc(doc(candidate, "dmThreads", "missing")));
+  await assertFails(getDoc(doc(outsider, "dmThreads", "private")));
+  await assertFails(getDoc(doc(outsider, "dmMessages", "private")));
+  await assertFails(getDocs(query(collection(outsider, "dmMessages"), where("threadId", "==", "private"))));
+  await assertFails(getDocs(collection(candidate, "dmThreads")));
+  await assertFails(getDocs(collection(candidate, "dmMessages")));
+  await assertFails(getDoc(doc(suspended, "dmMessages", "private")));
+  await assertFails(getDoc(doc(anonymous, "dmMessages", "private")));
+  await assertFails(updateDoc(doc(candidate, "dmThreads", "private"), { participants: [alice, carol] }));
+  await assertFails(updateDoc(doc(candidate, "dmMessages", "private"), { threadId: "other" }));
+});
+
+test("private practice and the original draft survive removing and re-adding interest", async () => {
+  const opening = (db) => doc(db, "jobs", "practice-private", "practiceContent", "questions");
+  const progress = (db, uid = alice) => collection(db, "jobs", "practice-private", "practiceProgress", uid, "answers");
+  const answer = (db, uid = alice) => doc(progress(db, uid), "opening_fixture_1_first");
+  const job = doc(candidate, "jobs", "practice-private");
+  const draft = doc(candidate, "jobs", "practice-private", "applications", alice);
+  const set = { schemaVersion: 1, revision: 1, id: "fixture", title: { en: "Practice", hi: "अभ्यास" }, questions: [{ id: "first" }] };
+  const reply = { text: "Private reply", checks: [0], updatedAt: serverTimestamp() };
+  await assertSucceeds(setDoc(doc(recruiter, "jobs", "practice-private"), { title: "Practice", postedBy: bob, createdAt: serverTimestamp() }));
+  await assertFails(getDoc(opening(anonymous)));
+  await assertFails(getDoc(opening(candidate)));
+  await assertFails(setDoc(opening(candidate), set));
+  await assertFails(setDoc(opening(recruiter), { ...set, schemaVersion: 2 }));
+  await assertSucceeds(setDoc(opening(recruiter), set));
+  await assertFails(setDoc(answer(candidate), reply));
+  await assertSucceeds(updateDoc(job, { interested: arrayUnion(alice) }));
+  await assertSucceeds(getDoc(opening(candidate)));
+  await assertFails(getDoc(opening(outsider)));
+  await assertFails(setDoc(opening(candidate), set));
+  await assertFails(setDoc(answer(candidate, carol), reply));
+  await assertFails(setDoc(answer(candidate), { ...reply, audio: "upload" }));
+  await assertFails(setDoc(answer(candidate), { ...reply, checks: [99] }));
+  await assertSucceeds(setDoc(answer(candidate), reply));
+  assert.equal((await assertSucceeds(getDoc(answer(candidate)))).data().text, reply.text);
+  await assertSucceeds(getDocs(progress(candidate)));
+
+  await assertSucceeds(setDoc(draft, { draftOpenedAt: serverTimestamp() }));
+  const originalDraft = (await getDocFromServer(draft)).data();
+  const originalAnswer = (await getDocFromServer(answer(candidate))).data();
+  await assertSucceeds(updateDoc(job, { interested: [] }));
+  await assertFails(getDocFromServer(answer(candidate)));
+  await assertSucceeds(updateDoc(job, { interested: [alice] }));
+  assert.deepEqual((await getDocFromServer(draft)).data(), originalDraft);
+  assert.deepEqual((await getDocFromServer(answer(candidate))).data(), originalAnswer);
+  await assertFails(getDoc(answer(recruiter)));
+  await assertFails(getDocs(progress(outsider)));
+  await assertFails(getDoc(answer(anonymous)));
+  await assertFails(getDocs(collection(anonymous, "members")));
+  await assertFails(getDocs(collection(anonymous, "dmThreads")));
+});

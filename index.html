@@ -94,6 +94,7 @@ window.addEventListener('appinstalled', function(){
     </ul>
     <div class="ld-cta-row">
       <button type="button" class="ld-btn primary lg" id="ldLoginHero" data-i18n="loginOtp">Log in with OTP</button>
+      <a class="ld-btn" href="/practice-demo.html">Try interview practice</a>
       <button type="button" class="ld-btn ghost lg" id="ldInstallHero" onclick="try{window.triggerFPInstall&&window.triggerFPInstall()}catch(e){}" data-i18n="installApp">Install app</button>
     </div>
     <p class="ld-note" data-i18n="note">If your number is already registered, OTP works in seconds. Android on Play Store · iOS &amp; Windows via Install.</p>
@@ -313,7 +314,9 @@ window.addEventListener('appinstalled', function(){
       <div class="filters" id="chatModeFilters" style="padding:8px 12px 0;margin:0">
         <button type="button" class="chip on" data-chat-mode="group">Group</button>
         <button type="button" class="chip" data-chat-mode="dm">Personal<span class="badge hide" id="dmBadge" style="margin-left:6px"></span></button>
+        <button type="button" class="chip" data-chat-mode="practice">Interview Practice</button>
       </div>
+      <div id="practicePane" class="scroll hide"></div>
       <div id="groupChatPane" style="display:flex;flex-direction:column;flex:1;min-height:0">
         <div class="toolbar">
           <input class="search" id="cSearch" placeholder="Search messages…" autocomplete="off">
@@ -444,6 +447,7 @@ window.addEventListener('appinstalled', function(){
             <a class="btn sm ghost" id="resumeExternalBtn" href="https://vkstech.com/resume/" target="_blank" rel="noopener">Free AI Resume Builder ↗</a>
           </div>
         </div>
+        <button type="button" class="btn sm ghost hide" id="resumeApplicationBack">Back to application draft</button>
         <div id="resumeRoot">
           <div class="empty">Loading resume builder…</div>
         </div>
@@ -736,6 +740,6 @@ document.addEventListener('click',function(e){
   }
 });
 </script>
-<script type="module" src="js/app.js?v=3.8"></script>
+<script type="module" src="js/app.js?v=4.0"></script>
 </body>
 </html>
