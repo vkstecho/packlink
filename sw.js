@@ -6,6 +6,7 @@ const SHELL = [
   "/css/app.css",
   "/js/app.js?v=4.0",
   "/js/job-application.js",
+  "/js/group-photo.js",
   "/js/interview-practice.js",
   "/js/practice-recordings.js",
   "/js/practice-content.js",

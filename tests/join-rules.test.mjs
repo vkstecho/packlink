@@ -11,6 +11,9 @@ import {
   doc,
   getDoc,
   getDocs,
+  getDocFromServer,
+  writeBatch,
+  Bytes,
   setDoc,
   updateDoc,
   deleteDoc,
@@ -272,4 +275,178 @@ test("only explicit public cards with safe vocabulary are readable by viewers", 
   await assertFails(getDoc(doc(limited, "publicJobSummaries", "slot-2")));
   await assertFails(setDoc(doc(limited, "publicJobSummaries", "slot-3"), safe));
   await assertFails(getDocs(collection(limited, "jobs")));
+});
+
+test("group attachment authorization follows membership, removal, suspension, restore and soft deletion", async () => {
+  const author = "+15550103330",
+    reader = "+15550103331";
+  for (const id of [author, reader])
+    await backend.doc("members/" + id).set({ active: true, role: "member" });
+  const client = db(author),
+    parent = doc(client, "messages", "photo-policy");
+  const part = (store, i = 0) =>
+    doc(store, "messages", "photo-policy", "photoParts", String(i));
+  const batch = writeBatch(client),
+    first = 768 * 1024;
+  batch.set(parent, {
+    senderPhone: author,
+    createdAt: serverTimestamp(),
+    deleted: false,
+    photoSize: first + 1,
+  });
+  for (const [index, length] of [
+    [0, first],
+    [1, 1],
+  ])
+    batch.set(part(client, index), {
+      index,
+      bytes: Bytes.fromUint8Array(new Uint8Array(length)),
+      createdAt: serverTimestamp(),
+    });
+  await assertSucceeds(batch.commit());
+  const store = db(reader),
+    fetchPart = () => getDocFromServer(part(store));
+  assert.equal(
+    (await assertSucceeds(fetchPart())).data().bytes.toUint8Array().length,
+    first,
+  );
+  await assertFails(getDocFromServer(part(db(viewer))));
+  await assertFails(
+    getDocFromServer(part(env.unauthenticatedContext().firestore())),
+  );
+  await assertFails(getDocFromServer(part(db("+15550109999"))));
+  await backend.doc("groupChatRestrictions/" + reader).set({ action: "mute" });
+  await assertSucceeds(fetchPart());
+  await backend
+    .doc("groupChatRestrictions/" + reader)
+    .set({ action: "removeFromChat" });
+  await assertFails(fetchPart());
+  await backend.doc("groupChatRestrictions/" + reader).delete();
+  await assertSucceeds(fetchPart());
+  await backend
+    .doc("members/" + reader)
+    .update({ suspendedUntil: new Date(Date.now() + 60000) });
+  await assertFails(fetchPart());
+  await backend.doc("members/" + reader).update({ suspendedUntil: null });
+  await assertSucceeds(fetchPart());
+  await assertFails(
+    setDoc(doc(client, "messages", "legacy-link"), {
+      senderPhone: author,
+      deleted: false,
+      createdAt: serverTimestamp(),
+      imageURL: "https://fixture.invalid/unused",
+    }),
+  );
+  await assertFails(
+    uploadBytes(
+      ref(ctx(author).storage(), "chat/" + author + "/test.jpg"),
+      new Uint8Array([1]),
+    ),
+  );
+  await assertFails(
+    updateDoc(part(client), { bytes: Bytes.fromUint8Array(new Uint8Array(1)) }),
+  );
+  await assertSucceeds(
+    updateDoc(parent, { deleted: true, imageURL: "", text: "", reactions: {} }),
+  );
+  await assertFails(fetchPart());
+});
+
+test("synthetic migration preserves source bytes and message identity and rehearses rollback", async () => {
+  const id = "legacy-fixture",
+    source = Buffer.from([255, 216, 255, 217]),
+    message = backend.doc("messages/" + id);
+  const legacy = {
+    senderPhone: admin,
+    createdAt: ServerTimestamp.now(),
+    text: "fixture caption",
+    deleted: false,
+    reactions: {},
+    imageURL: "https://fixture.invalid/synthetic-only",
+  };
+  await message.set(legacy);
+  const before = await message.get(),
+    part = message.collection("photoParts").doc("0");
+  const { FieldValue } = await import("firebase-admin/firestore");
+  const batch = backend.batch();
+  batch.create(part, { bytes: source, index: 0, createdAt: legacy.createdAt });
+  batch.update(
+    message,
+    { imageURL: FieldValue.delete(), photoSize: source.length },
+    { lastUpdateTime: before.updateTime },
+  );
+  await batch.commit();
+  const migrated = await message.get();
+  assert.equal(migrated.data().imageURL, undefined);
+  assert.equal(migrated.data().text, legacy.text);
+  assert.deepEqual((await part.get()).data().bytes, source);
+  await message.update(
+    { photoSize: FieldValue.delete(), imageURL: legacy.imageURL },
+    { lastUpdateTime: migrated.updateTime },
+  );
+  assert.deepEqual((await message.get()).data(), legacy);
+  await assertFails(
+    getDocFromServer(doc(db(admin), "messages", id, "photoParts", "0")),
+  );
+  assert.deepEqual((await part.get()).data().bytes, source);
+});
+
+test("maximum-size group upload commits three parts; a stale sender cannot commit a partial upload", async () => {
+  const sender = "+15550103340",
+    client = db(sender);
+  await backend.doc("members/" + sender).set({ active: true, role: "member" });
+  const size = 3 * 768 * 1024,
+    stride = 768 * 1024;
+  function upload(id) {
+    const parent = doc(client, "messages", id),
+      batch = writeBatch(client);
+    batch.set(parent, {
+      senderPhone: sender,
+      createdAt: serverTimestamp(),
+      deleted: false,
+      photoSize: size,
+    });
+    for (let offset = 0; offset < size; offset += stride) {
+      const index = offset / stride,
+        length = Math.min(size - offset, stride);
+      batch.set(doc(parent, "photoParts", String(index)), {
+        index,
+        createdAt: serverTimestamp(),
+        bytes: Bytes.fromUint8Array(new Uint8Array(length)),
+      });
+    }
+    return batch;
+  }
+  await assertSucceeds(upload("large-fixture").commit());
+  assert.equal(
+    (await backend.collection("messages/large-fixture/photoParts").get()).size,
+    3,
+  );
+  const stale = upload("stale-fixture");
+  await backend
+    .doc("groupChatRestrictions/" + sender)
+    .set({ action: "removeFromChat" });
+  await assertFails(stale.commit());
+  assert.equal(
+    (await backend.doc("messages/stale-fixture").get()).exists,
+    false,
+  );
+  assert.equal(
+    (await backend.collection("messages/stale-fixture/photoParts").get()).size,
+    0,
+  );
+});
+
+test("private legacy Storage objects survive cutover while direct SDK reads are denied", async () => {
+  const path = "chat/" + admin + "/synthetic.jpg";
+  const original = new Uint8Array([255,216,255,217]);
+  await env.withSecurityRulesDisabled(async context => {
+    await uploadBytes(ref(context.storage(),path),original,{contentType:"image/jpeg"});
+  });
+  for (const who of [admin, mod, viewer]) {
+    await assertFails(getBytes(ref(ctx(who).storage(),path)));
+  }
+  await env.withSecurityRulesDisabled(async context => {
+    assert.deepEqual(new Uint8Array(await getBytes(ref(context.storage(),path))),original);
+  });
 });

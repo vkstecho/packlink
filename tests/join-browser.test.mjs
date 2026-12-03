@@ -191,14 +191,12 @@ test("landing, no-login demo, phone OTP, contextual questions and limited viewer
       ]),
       "Members",
     );
-    await page
-      .locator("#xlIn")
-      .setInputFiles({
-        name: "members.xlsx",
-        mimeType:
-          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        buffer: workbook.write(sheet, { type: "buffer", bookType: "xlsx" }),
-      });
+    await page.locator("#xlIn").setInputFiles({
+      name: "members.xlsx",
+      mimeType:
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      buffer: workbook.write(sheet, { type: "buffer", bookType: "xlsx" }),
+    });
     await page.locator("#xlGo").click();
     await page.getByText("1 members saved", { exact: true }).waitFor();
     const downloadPromise = page.waitForEvent("download");
@@ -226,6 +224,27 @@ test("landing, no-login demo, phone OTP, contextual questions and limited viewer
       .getByText("Synthetic group chat", { exact: true })
       .first()
       .waitFor();
+    const jpeg = await page.evaluate(
+      () =>
+        document.createElement("canvas").toDataURL("image/jpeg").split(",")[1],
+    );
+    await page
+      .locator("#chatImgIn")
+      .setInputFiles({
+        name: "fixture.jpg",
+        mimeType: "image/jpeg",
+        buffer: Buffer.from(jpeg, "base64"),
+      });
+    await page.getByText("Photo sent", { exact: true }).waitFor();
+    await page.locator(".view-photo").first().click();
+    await page.waitForFunction(
+      () => document.querySelector("#groupPhotoView")?.naturalWidth > 0,
+    );
+    assert.match(
+      await page.locator("#groupPhotoView").getAttribute("src"),
+      /^blob:/,
+    );
+    await page.locator("#closePhoto").click();
     for (const action of [
       "removeFromChat",
       "restoreChat",

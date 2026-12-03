@@ -36,3 +36,5 @@ The suites share emulator state and run serially. They seed and clear demo docum
 The final serial run completed 28 automated tests with zero failures. The optional interactive preview was skipped. Chromium exercised landing, bilingual demo, emulator OTP, self-join, viewer cards, private admin feed, approval, Excel upload and download, chat send, group removal and restoration, and account suspension and restoration through the moderation callable running under Node 20. The Jobs suite covered Readiness, Practice, application drafts, contact channels and résumé export. Firestore and Storage emulator cases used synthetic identities. With four distinct targets already counted, two concurrent requests for different targets yielded one success and one quota rejection.
 
 These checks used local SDK assets and the test copy of SheetJS 0.20.3. Production IAM, previously distributed token URLs, CDN delivery, real SMS, installed mobile clients and OS-level push were outside this run.
+
+The follow-up group photo remediation, reversible migration rehearsal and synthetic staging checklist are documented in [Private attachments](PRIVATE-ATTACHMENTS.md).

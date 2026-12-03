@@ -11,6 +11,7 @@ import { getStorage, ref as sref, uploadBytes, getDownloadURL }
 
 import { firebaseConfig, SUPER_ADMIN, practiceContentBaseUrl } from "./config.js";
 import { $, $$, esc, linkify, colors, colorOf, initial, toast, sheet, closeSheet, confirmSheet, fmtTime, shrink } from "./utils.js";
+import { MAX_UPLOAD_SIZE, postGroupPhoto, readGroupPhoto } from "./group-photo.js";
 import { applicationDestination, jobSkills, openJobApplication } from "./job-application.js";
 import { initResume, resetResume } from "./resume.js";
 import { loadRoleSet, roleKey, validatePracticeSet } from "./practice-content.js";
@@ -1451,16 +1452,30 @@ function reactHtml(d, id) {
 function buildNode(id, d, pending) {
   const mine = d.senderPhone === me.id, el = document.createElement("div");
   el.className = "row " + (mine ? "mine" : "other"); el.dataset.id = id; el.dataset.ts = tsOf(d);
-  el.dataset.text = ((d.senderName || "") + " " + (d.text || "") + (d.imageURL ? " photo image" : "")).toLowerCase();
+  el.dataset.text = ((d.senderName || "") + " " + (d.text || "") + (d.photoSize || d.imageURL ? " photo image" : "")).toLowerCase();
   const ms = tsOf(d), time = ms === Number.MAX_SAFE_INTEGER ? "" : fmtTime(ms);
   let body;
   if (d.deleted) body = `<div class="txt gone">🚫 This message was deleted</div>`;
-  else body = (d.imageURL ? `<img class="pic" loading="lazy" src="${esc(d.imageURL)}" alt="photo">` : "") + (d.text ? `<div class="txt">${linkify(d.text)}</div>` : "") + (d.deleted ? "" : reactHtml(d, id));
+  else body = (d.photoSize ? '<button type="button" class="btn sm view-photo">View photo</button>' : d.imageURL ? '<span>Photo awaiting migration</span>' : "") + (d.text ? `<div class="txt">${linkify(d.text)}</div>` : "") + (d.deleted ? "" : reactHtml(d, id));
   const whoLabel = mine ? "" : displayNameOrPhone(d.senderName, d.senderPhone);
   el.innerHTML = `<div class="bub">${mine ? "" : `<div class="who" style="color:${colorOf(d.senderPhone)}">${esc(whoLabel)}</div>`}${body}<div class="meta"><span>${time}</span>${mine ? `<span>${pending ? "🕓" : "✓"}</span>` : ""}</div></div>`;
   el.querySelector(".bub").addEventListener("click", (e) => {
     if (e.target.closest("a") || e.target.closest(".react")) return;
-    const img = e.target.closest(".pic"); if (img) return sheet(`<img class="full" src="${esc(img.src)}" alt=""><div class="acts"><button class="btn sm ghost" onclick="document.getElementById('scrim').classList.remove('on')">Close</button></div>`);
+    const button = e.target.closest(".view-photo");
+    if (button) {
+      const caller = auth.currentUser;
+      button.disabled = true;
+      readGroupPhoto(db, id).then(blob => {
+        if (!button.isConnected || caller !== auth.currentUser) return;
+        sheet('<img class="full" id="groupPhotoView" alt="Group chat photo"><button class="btn sm" id="closePhoto">Close</button>');
+        const image = $("#groupPhotoView"), url = URL.createObjectURL(blob);
+        image.onload = image.onerror = () => URL.revokeObjectURL(url);
+        image.src = url;
+        $("#closePhoto").onclick = closeSheet;
+      }).catch(() => toast("Photo unavailable. Check your chat access and connection."))
+        .finally(() => { button.disabled = false; });
+      return;
+    }
     if (d.deleted) return;
     const canDelete = mine || isAdmin;
     sheet(`<h3>Message options</h3>
@@ -1508,7 +1523,7 @@ function startChat() {
         insertNode(id, d, pending); added = true;
         if (!firstLoad && d.senderPhone !== me.id) {
           newFromOthers++;
-          notifyNewMsg(d.senderName, d.text || (d.imageURL ? "📷 Photo" : "New message"));
+          notifyNewMsg(d.senderName, d.text || (d.photoSize || d.imageURL ? "📷 Photo" : "New message"));
         }
       } else if (ch.type === "modified" || nodes.has(id)) {
         const old = nodes.get(id); if (!old) return;
@@ -1535,7 +1550,7 @@ function startChat() {
       else if (curPage === "chat" && stick) markRead();
     }
   }, (err) => {
-    if (err.code === "permission-denied") { list.replaceChildren(); nodes.clear(); }
+    if (err.code === "permission-denied") { list.replaceChildren(); nodes.clear(); if ($("#groupPhotoView")) closeSheet(); }
     else console.error("chat", err);
   }));
 }
@@ -1657,11 +1672,11 @@ $("#chatSettingsBtn")?.addEventListener("click", () => {
   };
 });
 
-async function sendMsg(extra = {}) {
+async function sendMsg() {
   if (chatOnlyAdmins && !isAdmin) return toast("Only admins can send messages right now");
   const t = $("#msg").value.trim();
-  if (!t && !extra.imageURL) return;
-  const data = { senderPhone: me.id, senderName: me.name || me.id, createdAt: serverTimestamp(), deleted: false, reactions: {}, ...extra };
+  if (!t) return;
+  const data = { senderPhone: me.id, senderName: me.name || me.id, createdAt: serverTimestamp(), deleted: false, reactions: {} };
   if (t) data.text = t;
   $("#msg").value = ""; autosize();
   try { await addDoc(collection(db, "messages"), data); markRead(); } catch (e) { toast("Message not sent"); if (t) $("#msg").value = t; }
@@ -1688,27 +1703,24 @@ $("#chatImgIn")?.addEventListener("change", async (e) => {
   if (!me?.id) return toast("Not signed in");
   try {
     toast("Uploading photo…");
-    let blob;
-    try {
-      blob = await shrink(f, 1280, 0.82);
-    } catch (shrinkErr) {
-      console.warn("shrink failed, using original", shrinkErr);
-      if (f.size >= 5 * 1024 * 1024) throw new Error("Image too large to upload without compression");
-      blob = f;
-    }
-    if (!blob || blob.size < 10) throw new Error("Empty image data");
-    const name = `${Date.now()}.jpg`;
-    const r = sref(storage, `chat/${me.id}/${name}`);
-    await uploadBytes(r, blob, { contentType: "image/jpeg" });
-    const url = await getDownloadURL(r);
-    await sendMsg({ imageURL: String(url) });
+    const sender = me;
+    let blob = await shrink(f, 1280, 0.82);
+    if (blob.size > MAX_UPLOAD_SIZE) blob = await shrink(f, 960, 0.72);
+    const input = $("#msg"), caption = input.value;
+    if (me?.id !== sender.id) throw new Error("Sign in again.");
+    await postGroupPhoto(db, blob, {
+      senderPhone: sender.id, senderName: sender.name || sender.id, text: caption.trim(),
+      deleted: false, reactions: {}
+    });
+    if (input.value === caption) { input.value = ""; autosize(); }
+    markRead();
     toast("Photo sent");
   } catch (err) {
     console.error("chat photo upload", err);
     const code = err?.code || "";
     const msg = err?.message || String(err);
     if (code === "storage/unauthorized" || /permission|unauthorized/i.test(msg)) {
-      toast("Upload blocked — deploy storage.rules or check login");
+      toast("Photo blocked. Check your chat access.");
     } else if (code === "storage/canceled") {
       toast("Upload canceled");
     } else if (/network|offline|Failed to fetch/i.test(msg)) {

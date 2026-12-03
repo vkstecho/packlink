@@ -96,6 +96,10 @@ service cloud.firestore {
       allow read: if groupVisible();
 
       allow create: if isActiveMember() && !groupRestricted()
+        && !request.resource.data.keys().hasAny(['imageURL'])
+        && (!request.resource.data.keys().hasAny(['photoSize']) || (
+          request.resource.data.photoSize is int && request.resource.data.photoSize > 0
+          && request.resource.data.photoSize <= 2359296 && request.resource.data.createdAt == request.time))
         && request.resource.data.senderPhone == phone()
         && request.resource.data.keys().hasAll(['senderPhone', 'createdAt', 'deleted'])
         && request.resource.data.deleted == false
@@ -108,6 +112,7 @@ service cloud.firestore {
         (
           (resource.data.senderPhone == phone() || isAdmin())
           && request.resource.data.deleted == true
+          && request.resource.data.get('imageURL', '') == ''
           && request.resource.data.diff(resource.data).affectedKeys()
               .hasOnly(['deleted', 'text', 'imageURL', 'reactions'])
         )
@@ -121,6 +126,28 @@ service cloud.firestore {
       );
 
       allow delete: if isAdmin();
+
+      match /photoParts/{part} {
+        function parentPath() {
+          return /databases/$(database)/documents/messages/$(msgId);
+        }
+        function validPart() {
+          let parent = getAfter(parentPath()).data;
+          let data = request.resource.data;
+          let remaining = parent.photoSize - data.index * 786432;
+          return parent.senderPhone == phone() && parent.createdAt == request.time
+            && !parent.deleted && data.keys().hasOnly(['index','createdAt','bytes'])
+            && data.createdAt == request.time && data.index is int
+            && data.index >= 0 && data.index <= 2 && part == string(data.index)
+            && data.bytes is bytes && remaining > 0
+            && data.bytes.size() == (remaining < 786432 ? remaining : 786432);
+        }
+        allow create: if isActiveMember() && !groupRestricted()
+          && !exists(parentPath()) && validPart();
+        allow get: if groupVisible() && get(parentPath()).data.deleted == false
+          && get(parentPath()).data.photoSize > 0
+          && resource.data.createdAt == get(parentPath()).data.createdAt;
+      }
     }
 
     // Eight optional curated cards. Only vocabulary codes can cross the viewer boundary.

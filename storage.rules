@@ -34,21 +34,8 @@ service firebase.storage {
       return request.resource.size < 5 * 1024 * 1024;
     }
 
-    // Chat photos: chat/{phone}/{filename}.jpg
-    match /chat/{uid}/{fileName} {
-      allow read: if isUser() && (!firestore.exists(/databases/(default)/documents/groupChatRestrictions/$(phone()))
-        || firestore.get(/databases/(default)/documents/groupChatRestrictions/$(phone())).data.action != 'removeFromChat');
-      // Own path only; under 5MB. Accept image/* and empty/octet-stream (some mobile clients)
-      allow write: if isOwnerPath(uid) && !firestore.exists(/databases/(default)/documents/groupChatRestrictions/$(phone()))
-        && under5MB()
-        && (
-          isImage()
-          || request.resource.contentType == null
-          || request.resource.contentType == 'application/octet-stream'
-        );
-      allow delete: if isSuperAdmin() || (isOwnerPath(uid) && !firestore.exists(/databases/(default)/documents/groupChatRestrictions/$(phone())));
-    }
-
+    // Legacy group photo objects are preserved. Private chat clients now read
+    // message-scoped photo parts through Firestore. The default deny covers chat/.
     // Profile avatars: profiles/{phone}/avatar.jpg
     match /profiles/{uid}/{fileName} {
       allow read: if isUser();
