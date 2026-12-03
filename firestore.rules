@@ -65,18 +65,19 @@ service cloud.firestore {
       // All active members can list/read the directory
       allow read: if isActiveMember();
 
-      // Super admin bootstrap: create own admin doc if missing
-      allow create: if isSuperAdmin() && isOwner(uid)
-        || isAdmin();
+      function ordinary(data) {
+        return data.get('role','member') == 'member';
+      }
 
-      // Own profile / presence updates
-      allow update: if isActiveMember() && isOwner(uid) && onlySelfProfileKeys()
-        // Admins may edit any member (role, active, profile fields)
-        || isAdmin();
+      allow create: if isSuperAdmin() || (isAdmin() && uid != '+918929397949' && ordinary(request.resource.data));
+      allow update: if (isActiveMember() && isOwner(uid) && onlySelfProfileKeys())
+        || isSuperAdmin()
+        || (isAdmin() && request.resource.data.get('role','member') == resource.data.get('role','member')
+          && ((uid != '+918929397949' && ordinary(resource.data))
+            || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['active'])));
+      allow delete: if uid != '+918929397949' && (isOwner(uid) || isSuperAdmin()
+        || (isAdmin() && ordinary(resource.data)));
 
-      // Soft-remove is done by delete or active:false; only admin (not self-demote super)
-      // Owner may delete own account (self-service delete)
-      allow delete: if (isAdmin() && uid != '+918929397949') || (isOwner(uid) && uid != '+918929397949');
     }
 
     // ---- private HR fields (admin write; owner can read + update own ctc) ----

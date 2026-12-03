@@ -29,6 +29,7 @@ before(async () => {
     const admin = context.firestore();
     const base = { postedBy: recruiter, company: "Example Film", createdAt: Timestamp.now() };
     await Promise.all([
+      setDoc(doc(admin,"messages","legacy-photo"),{senderPhone:phone,createdAt:Timestamp.now(),deleted:false,reactions:{},text:"Fixture photo",imageURL:testOrigin+"/Assets/icon-96.png"}),
       setDoc(doc(admin, "members", phone), { active: true, role: "member", name: "Test Candidate", designation: "Operator", company: "Example Film" }),
       setDoc(doc(admin, "jobs", "flow-legacy"), { ...base, title: "Legacy Metallizer Operator", minQualification: "ITI", experience: "3 years", skills: "Vacuum recovery, roll change", contact: recruiter, interested: [recruiter] }),
       setDoc(doc(admin, "jobs", "flow-no-contact"), { ...base, title: "No contact fixture", jobKind: "hiring" }),
@@ -448,8 +449,23 @@ test("share an actual opening in group and private chat and reopen its private d
   assert.ok(await live.locator("button").isDisabled());
 });
 
+test("app admin edits a standard member through the directory without an elevation control", async () => {
+  await env.withSecurityRulesDisabled(async ctx => {
+    const fixtureDb = ctx.firestore();
+    await updateDoc(doc(fixtureDb,"members",phone),{role:"admin"});
+    await setDoc(doc(fixtureDb,"members",recruiter),{name:"Synthetic colleague",role:"member",active:true});
+  });
+  await page.locator("#tabAdmin").waitFor();
+  await page.locator('#tabs button[data-p="members"]').click();
+  await page.locator('#mList [data-id="'+recruiter+'"]').click();
+  await page.locator("#admName").fill("Reviewed colleague");
+  assert.equal(await page.locator("#mRole").count(),0);
+  await click("admSave");
+  await page.getByText("Member updated",{exact:true}).waitFor();
+  assert.equal((await getDoc(doc(db,"members",recruiter))).data().name,"Reviewed colleague");
+});
+
 test("PackLink 4.0 reads the shared vacancy caption, sends text and displays an existing group photo", async () => {
-  await setDoc(doc(db,"messages","legacy-photo"),{senderPhone:phone,createdAt:Timestamp.now(),deleted:false,reactions:{},text:"Fixture photo",imageURL:testOrigin+"/Assets/icon-96.png"});
   legacyReader = true;
   await page.route(testOrigin+"/", route => route.fulfill({body:legacySource("index.html"),contentType:"text/html"}));
   await page.goto(testOrigin);

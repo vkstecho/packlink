@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { after, before, test } from "node:test";
 import { initializeTestEnvironment, assertFails, assertSucceeds } from "@firebase/rules-unit-testing";
 import {
-  arrayUnion, collection, doc, getDoc, getDocFromServer, getDocs, query,
+  arrayUnion, collection, deleteDoc, doc, getDoc, getDocFromServer, getDocs, query,
   serverTimestamp, setDoc, updateDoc, where
 } from "firebase/firestore";
 
@@ -21,7 +21,7 @@ let env, candidate, recruiter, outsider, suspended, anonymous;
 before(async () => {
   env = await initializeTestEnvironment({
     projectId,
-    firestore: { host: "127.0.0.1", port: firestorePort, rules: await readFile(resolve(sourceRoot, "firestore.rules"), "utf8") }
+    firestore: { host: "127.0.0.1", port: firestorePort, rules: (await readFile(resolve(sourceRoot, "firestore.rules"), "utf8")).replace(/'\+\d{10,15}'/g,"'+15550001999'") }
   });
   await env.clearFirestore();
   const member = (phone) => env.authenticatedContext(phone, { phone_number: phone }).firestore();
@@ -177,4 +177,18 @@ test("structured vacancies require an open hiring record and existing chat permi
   await assertFails(updateDoc(doc(candidate,"messages","share"),{jobId:"seeking"}));
   await env.withSecurityRulesDisabled(ctx => setDoc(doc(ctx.firestore(),"settings","chat"),{onlyAdminsCanSend:true}));
   await assertFails(setDoc(doc(candidate,"messages","restricted-share"),group));
+});
+
+test("only the configured owner delegates Firestore roles while app admins manage standard members", async () => {
+  const owner = env.authenticatedContext("fixture-owner",{phone_number:"+15550001999"}).firestore();
+  await assertSucceeds(updateDoc(doc(owner,"members",bob),{role:"admin"}));
+  await assertSucceeds(updateDoc(doc(recruiter,"members",alice),{role:"member",name:"Updated profile"}));
+  await assertSucceeds(setDoc(doc(recruiter,"members","+15550001710"),{role:"member",active:true}));
+  await assertFails(updateDoc(doc(recruiter,"members",alice),{role:"admin"}));
+  await assertFails(setDoc(doc(recruiter,"members","+15550001711"),{role:"admin",active:true}));
+  await assertFails(updateDoc(doc(candidate,"members",alice),{role:"admin"}));
+  await assertSucceeds(updateDoc(doc(owner,"members",carol),{role:"admin"}));
+  await assertFails(updateDoc(doc(recruiter,"members",carol),{active:false}));
+  await assertFails(deleteDoc(doc(recruiter,"members",carol)));
+  await assertSucceeds(updateDoc(doc(owner,"members",carol),{role:"member"}));
 });
