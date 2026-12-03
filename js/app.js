@@ -2939,7 +2939,7 @@ function shareVacancy(job) {
     const button = event.currentTarget, threadId = $("#vacancyDestination").value;
     button.disabled = true;
     try {
-      await writeChatMessage({messageType:"vacancy",jobId:job.id,...(threadId ? {text:""} : {})},threadId);
+      await writeChatMessage({messageType:"vacancy",jobId:job.id,text:"Job opening · Reopen updated PackLink / रिक्ति देखने के लिए PackLink फिर खोलें"},threadId);
       if (!button.isConnected) return;
       closeSheet(); goToPage("chat"); setChatMode(threadId ? "dm" : "group");
       if (threadId) openDmThread(threadId); else scrollDown();

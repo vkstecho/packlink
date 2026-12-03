@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -16,6 +17,8 @@ const recruiter = "+15550001012";
 const testOrigin = process.env.PACKLINK_TEST_ORIGIN || "http://127.0.0.1:5000";
 const authOrigin = process.env.PACKLINK_TEST_AUTH_ORIGIN || "http://127.0.0.1:9099";
 let env, browser, page, db;
+let legacyReader = false;
+const legacySource = file => execFileSync("git", ["show","aa5a9e6f2984f6941cd3d8df46ae6519a2eaf576:"+file], {cwd:sourceRoot, encoding:"utf8"});
 const errors = [];
 const legacyContactRequests = [];
 
@@ -58,7 +61,7 @@ before(async () => {
   });
   await context.route("https://cdn.sheetjs.com/**", (route) => route.abort());
   await context.route(/\/js\/app\.js\?v=/, async (route) => {
-    const app = (await readFile(resolve(sourceRoot, "js/app.js"), "utf8"))
+    const app = (legacyReader ? legacySource("js/app.js") : await readFile(resolve(sourceRoot, "js/app.js"), "utf8"))
       .replace("getAuth, onAuthStateChanged", "getAuth, connectAuthEmulator, onAuthStateChanged")
       .replace("import { initializeFirestore,", "import { connectFirestoreEmulator, initializeFirestore,")
       .replace("initializeApp(firebaseConfig)", 'initializeApp({ ...firebaseConfig, projectId: "demo-packlink" })')
@@ -398,7 +401,7 @@ test("share an actual opening in group and private chat and reopen its private d
   const threadId = [phone,recruiter].sort().join("_");
   await env.withSecurityRulesDisabled(async ctx => {
     const d = ctx.firestore();
-    await setDoc(doc(d,"jobs",id),{title,postedBy:recruiter,createdAt:Timestamp.now(),jobKind:"hiring"});
+    await setDoc(doc(d,"jobs",id),{title,contact:recruiter,postedBy:recruiter,createdAt:Timestamp.now(),jobKind:"hiring"});
     await setDoc(doc(d,"dmThreads",threadId),{participants:[phone,recruiter],status:"accepted",updatedAt:Timestamp.now()});
   });
   const tab = name => page.locator('#tabs button[data-p="'+name+'"]').click();
@@ -417,6 +420,14 @@ test("share an actual opening in group and private chat and reopen its private d
       assert.equal(await plain.locator("packlink-vacancy").count(),0);
     }
     await card.click();
+    const chat = destination ? "dmMessages" : "messages";
+    await env.withSecurityRulesDisabled(async ctx => {
+      const messages = await getDocs(query(collection(ctx.firestore(),chat),where("jobId","==",id)));
+      assert.equal(messages.size,1);
+      const body = messages.docs[0].data();
+      assert.deepEqual(Object.keys(body).sort(),["jobId","messageType","text","createdAt","senderName","senderPhone",...(destination ? ["threadId"] : ["deleted","reactions"])].sort());
+      assert.equal(body.text,"Job opening · Reopen updated PackLink / रिक्ति देखने के लिए PackLink फिर खोलें");
+    });
     await page.locator(".job-application-role").filter({hasText:title}).waitFor();
     if (!destination) { await click("jaPractice"); await click("practiceApply"); }
     else await click("jaReady");
@@ -435,4 +446,18 @@ test("share an actual opening in group and private chat and reopen its private d
   await env.withSecurityRulesDisabled(ctx => deleteDoc(doc(ctx.firestore(),"jobs",id)));
   await live.getByText("Opening unavailable").waitFor();
   assert.ok(await live.locator("button").isDisabled());
+});
+
+test("PackLink 4.0 reads the shared vacancy caption, sends text and displays an existing group photo", async () => {
+  await setDoc(doc(db,"messages","legacy-photo"),{senderPhone:phone,createdAt:Timestamp.now(),deleted:false,reactions:{},text:"Fixture photo",imageURL:testOrigin+"/Assets/icon-96.png"});
+  legacyReader = true;
+  await page.route(testOrigin+"/", route => route.fulfill({body:legacySource("index.html"),contentType:"text/html"}));
+  await page.goto(testOrigin);
+  await page.locator('#tabs button[data-p="chat"]').click();
+  await page.locator("#chatList").getByText("Job opening · Reopen updated PackLink / रिक्ति देखने के लिए PackLink फिर खोलें",{exact:true}).waitFor();
+  await page.waitForFunction(() => document.querySelector('.row[data-id="legacy-photo"] img.pic')?.naturalWidth > 0);
+  await page.locator("#msg").fill("Legacy client chat fixture");
+  await click("sendBtn");
+  await page.locator("#chatList").getByText("Legacy client chat fixture",{exact:true}).waitFor();
+  assert.equal(await page.locator("packlink-vacancy").count(),0);
 });

@@ -158,8 +158,9 @@ test("private practice and the original draft survive removing and re-adding int
 });
 
 test("structured vacancies require an open hiring record and existing chat permission", async () => {
-  const group = {messageType:"vacancy", jobId:"legacy", senderPhone:alice, createdAt:serverTimestamp(), deleted:false, reactions:{}};
-  const dm = {messageType:"vacancy", jobId:"legacy", senderPhone:alice, createdAt:serverTimestamp(), threadId:"private", text:""};
+  const fallback = "Job opening · Reopen updated PackLink / रिक्ति देखने के लिए PackLink फिर खोलें";
+  const group = {text:fallback, messageType:"vacancy", jobId:"legacy", senderPhone:alice, createdAt:serverTimestamp(), deleted:false, reactions:{}};
+  const dm = {messageType:"vacancy", jobId:"legacy", senderPhone:alice, createdAt:serverTimestamp(), threadId:"private", text:fallback};
   await assertSucceeds(setDoc(doc(candidate,"messages","share"),group));
   await assertSucceeds(setDoc(doc(candidate,"dmMessages","share"),dm));
   await assertSucceeds(getDoc(doc(recruiter,"dmMessages","share")));
