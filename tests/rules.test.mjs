@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { after, before, test } from "node:test";
 import { initializeTestEnvironment, assertFails, assertSucceeds } from "@firebase/rules-unit-testing";
 import {
-  arrayUnion, collection, doc, getDoc, getDocFromServer, getDocs, query,
+  arrayUnion, collection, deleteDoc, doc, getDoc, getDocFromServer, getDocs, query,
   serverTimestamp, setDoc, updateDoc, where
 } from "firebase/firestore";
 
@@ -21,7 +21,7 @@ let env, candidate, recruiter, outsider, suspended, anonymous;
 before(async () => {
   env = await initializeTestEnvironment({
     projectId,
-    firestore: { host: "127.0.0.1", port: firestorePort, rules: await readFile(resolve(sourceRoot, "firestore.rules"), "utf8") }
+    firestore: { host: "127.0.0.1", port: firestorePort, rules: (await readFile(resolve(sourceRoot, "firestore.rules"), "utf8")).replace(/'\+\d{10,15}'/g,"'+15550001999'") }
   });
   await env.clearFirestore();
   const member = (phone) => env.authenticatedContext(phone, { phone_number: phone }).firestore();
@@ -177,4 +177,42 @@ test("structured vacancies require an open hiring record and existing chat permi
   await assertFails(updateDoc(doc(candidate,"messages","share"),{jobId:"seeking"}));
   await env.withSecurityRulesDisabled(ctx => setDoc(doc(ctx.firestore(),"settings","chat"),{onlyAdminsCanSend:true}));
   await assertFails(setDoc(doc(candidate,"messages","restricted-share"),group));
+});
+
+test("only the configured owner delegates Firestore roles while app admins manage standard members", async () => {
+  const owner = env.authenticatedContext("fixture-owner",{phone_number:"+15550001999"}).firestore();
+  await assertSucceeds(updateDoc(doc(owner,"members",bob),{role:"admin"}));
+  await assertSucceeds(updateDoc(doc(recruiter,"members",alice),{role:"member",name:"Updated profile"}));
+  await assertSucceeds(setDoc(doc(recruiter,"members","+15550001710"),{role:"member",active:true}));
+  await assertFails(updateDoc(doc(recruiter,"members",alice),{role:"admin"}));
+  await assertFails(setDoc(doc(recruiter,"members","+15550001711"),{role:"admin",active:true}));
+  await assertFails(updateDoc(doc(candidate,"members",alice),{role:"admin"}));
+  await assertSucceeds(updateDoc(doc(owner,"members",carol),{role:"admin"}));
+  await assertFails(updateDoc(doc(recruiter,"members",carol),{active:false}));
+  await assertFails(deleteDoc(doc(recruiter,"members",carol)));
+  await assertSucceeds(updateDoc(doc(owner,"members",carol),{role:"member"}));
+});
+
+test("DM request needs recipient acceptance before a candidate can message", async () => {
+  const thread = (db) => doc(db, "dmThreads", "request-test");
+  const message = doc(candidate, "dmMessages", "first-reply");
+  const body = {threadId: "request-test", senderPhone: alice, text: "Hello", createdAt: serverTimestamp()};
+  await assertSucceeds(setDoc(thread(candidate), {participants: [alice,bob], requestedBy:alice,
+    status:"pending", requestType:"message", shareMobile:false}));
+  await assertFails(updateDoc(thread(candidate), {status:"accepted"}));
+  await assertFails(setDoc(message,body));
+  await assertSucceeds(updateDoc(thread(recruiter), {status:"accepted", shareMobile:false, updatedAt:serverTimestamp()}));
+  await assertSucceeds(setDoc(message, body));
+  await assertSucceeds(updateDoc(thread(candidate), {lastMessage:"Hello",updatedAt:serverTimestamp()}));
+});
+
+test("ordinary member retains the existing self-service account removal batch", async () => {
+  const {writeBatch}=await import("firebase/firestore");
+  const id="+15550128300", client=env.authenticatedContext(id,{phone_number:id}).firestore();
+  await env.withSecurityRulesDisabled(async context=>{
+    await setDoc(doc(context.firestore(),"members",id),{active:true,role:"member"});
+  });
+  const batch=writeBatch(client);
+  for (const path of ["members","memberPrivate","accessRequests"]) batch.delete(doc(client,path,id));
+  await assertSucceeds(batch.commit());
 });

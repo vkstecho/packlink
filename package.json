@@ -3,5 +3,16 @@
   "private": true,
   "engines": {
     "node": "22.x"
+  },
+  "devDependencies": {
+    "@e965/xlsx": "0.20.3",
+    "@firebase/rules-unit-testing": "3.0.4",
+    "firebase": "10.12.2",
+    "firebase-admin": "12.7.0",
+    "firebase-tools": "13.35.1",
+    "playwright-core": "1.65.2"
+  },
+  "scripts": {
+    "test": "node --test --test-concurrency=1 tests/*.test.*"
   }
 }

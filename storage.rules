@@ -14,14 +14,16 @@ service firebase.storage {
       return signedIn() && phone() == '+918929397949';
     }
 
-    // Lightweight check: signed-in phone users only.
-    // Membership is enforced in Firestore; storage only gates by auth + path ownership.
     function isUser() {
-      return signedIn();
+      let path = /databases/(default)/documents/members/$(phone());
+      return signedIn() && (isSuperAdmin() || (firestore.exists(path)
+        && firestore.get(path).data.active != false
+        && (firestore.get(path).data.get('suspendedUntil', null) == null
+          || firestore.get(path).data.suspendedUntil <= request.time)));
     }
 
     function isOwnerPath(uid) {
-      return signedIn() && phone() == uid;
+      return isUser() && phone() == uid;
     }
 
     function isImage() {
@@ -34,16 +36,17 @@ service firebase.storage {
 
     // Chat photos: chat/{phone}/{filename}.jpg
     match /chat/{uid}/{fileName} {
-      allow read: if isUser();
+      allow read: if isUser() && (!firestore.exists(/databases/(default)/documents/groupChatRestrictions/$(phone()))
+        || firestore.get(/databases/(default)/documents/groupChatRestrictions/$(phone())).data.action != 'removeFromChat');
       // Own path only; under 5MB. Accept image/* and empty/octet-stream (some mobile clients)
-      allow write: if isOwnerPath(uid)
+      allow write: if isOwnerPath(uid) && !firestore.exists(/databases/(default)/documents/groupChatRestrictions/$(phone()))
         && under5MB()
         && (
           isImage()
           || request.resource.contentType == null
           || request.resource.contentType == 'application/octet-stream'
         );
-      allow delete: if isOwnerPath(uid) || isSuperAdmin();
+      allow delete: if isSuperAdmin() || (isOwnerPath(uid) && !firestore.exists(/databases/(default)/documents/groupChatRestrictions/$(phone())));
     }
 
     // Profile avatars: profiles/{phone}/avatar.jpg
