@@ -2548,6 +2548,8 @@ async function openMember(id) {
   if (isAdmin) { try { const p = await getDoc(doc(db, "memberPrivate", id)); if (p.exists()) priv = p.data(); } catch {} }
   const kv = (k, v) => v ? `<div class="kv"><span>${k}</span><span>${esc(v)}</span></div>` : "";
   const isSuperM = id === SUPER_ADMIN;
+  const canChangeRole = me.id === SUPER_ADMIN && !isSuperM;
+  const canRemove = !isSuperM && (canChangeRole || (m.role ?? "member") === "member");
 
   if (isAdmin) {
     // Editable admin form for any field
@@ -2573,7 +2575,8 @@ async function openMember(id) {
         <button class="btn sm" id="admSave">Save changes</button>
         <a class="btn sm" href="tel:${esc(id)}" style="text-decoration:none">Call</a>
         <a class="btn sm amber" href="https://wa.me/${esc(String(id).replace(/\D/g, ""))}" target="_blank" rel="noopener" style="text-decoration:none">WhatsApp</a>
-        ${!isSuperM ? `<button class="btn sm ghost" id="mRole">${m.role === "admin" ? "Remove admin" : "Make admin"}</button><button class="btn sm danger" id="mDel">Remove member</button>` : ""}
+        ${canChangeRole ? `<button class="btn sm ghost" id="mRole">${m.role === "admin" ? "Remove admin" : "Make admin"}</button>` : ""}
+        ${canRemove ? `<button class="btn sm danger" id="mDel">Remove member</button>` : ""}
         <button class="btn sm ghost" onclick="document.getElementById('scrim').classList.remove('on')">Close</button>
       </div>`);
     $("#admSave").onclick = async () => {
@@ -2607,8 +2610,10 @@ async function openMember(id) {
         toast("Could not save member");
       }
     };
-    if (!isSuperM) {
+    if (canChangeRole) {
       $("#mRole").onclick = () => { closeSheet(); updateDoc(doc(db, "members", id), { role: m.role === "admin" ? "member" : "admin" }).then(() => toast("Role updated")).catch(() => toast("Not allowed")); };
+    }
+    if (canRemove) {
       $("#mDel").onclick = () => confirmSheet("Remove member?", `${m.name || id} will be logged out and can no longer sign in.`, "Remove", async () => {
         try { const b = writeBatch(db); b.delete(doc(db, "members", id)); b.delete(doc(db, "memberPrivate", id)); await b.commit(); toast("Member removed"); } catch { toast("Could not remove"); }
       });
