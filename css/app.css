@@ -753,3 +753,6 @@ body.dark .m-active-filters .m-tag{background:rgba(242,169,0,.12);color:#f2a900;
 .practice-demo{display:block;overflow:auto;height:auto;min-height:100vh}
 .practice-demo>header{display:block;padding:16px}
 .practice-demo>main{display:block;padding:12px}
+
+packlink-vacancy { display: grid; gap: 8px; padding: 6px 0; }
+packlink-vacancy .btn { justify-self: start; }

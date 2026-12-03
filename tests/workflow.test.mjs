@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { after, before, test } from "node:test";
 import { chromium } from "playwright-core";
 import { initializeTestEnvironment } from "@firebase/rules-unit-testing";
-import { collection, doc, getDoc, getDocs, query, setDoc, Timestamp, updateDoc, where } from "firebase/firestore";
+import { collection, deleteDoc, doc, getDoc, getDocs, query, setDoc, Timestamp, updateDoc, where } from "firebase/firestore";
 
 const projectId = "demo-packlink";
 const sourceRoot = process.env.PACKLINK_SOURCE_ROOT || fileURLToPath(new URL("../", import.meta.url));
@@ -392,4 +392,48 @@ test("interactive emulator preview", { skip: !manualPreview, timeout: 0 }, async
   await page.getByText("Opening-specific practice · Private").waitFor();
   console.log("Local demo account is signed in. Close the Chromium window to finish.");
   await new Promise((resolve) => page.once("close", resolve));
+});
+
+test("share an actual opening in group and private chat and reopen its private draft", async () => {
+  const id = "card-opening", title = "Synthetic press technician";
+  const threadId = [phone,recruiter].sort().join("_");
+  await env.withSecurityRulesDisabled(async ctx => {
+    const d = ctx.firestore();
+    await setDoc(doc(d,"jobs",id),{title,postedBy:recruiter,createdAt:Timestamp.now(),jobKind:"hiring"});
+    await setDoc(doc(d,"dmThreads",threadId),{participants:[phone,recruiter],status:"accepted",updatedAt:Timestamp.now()});
+  });
+  const tab = name => page.locator('#tabs button[data-p="'+name+'"]').click();
+  for (const destination of ["",threadId]) {
+    await tab("jobs");
+    await page.locator('[data-share-vacancy="'+id+'"]').click();
+    await page.locator("#vacancyDestination").selectOption(destination);
+    await click("vacancySend");
+    const card = page.locator('packlink-vacancy[data-job="'+id+'"]:visible button');
+    if (!destination) {
+      const text = "Hiring: Synthetic press technician";
+      await page.locator("#msg").fill(text);
+      await click("sendBtn");
+      const plain = page.locator("#chatList .row").filter({has:page.getByText(text,{exact:true})});
+      await plain.waitFor();
+      assert.equal(await plain.locator("packlink-vacancy").count(),0);
+    }
+    await card.click();
+    await page.locator(".job-application-role").filter({hasText:title}).waitFor();
+    if (!destination) { await click("jaPractice"); await click("practiceApply"); }
+    else await click("jaReady");
+    await assertStatus("Draft opened");
+    await click("jaClose");
+  }
+  assert.deepEqual((await getDoc(doc(db,"jobs",id))).data().interested,[phone]);
+  assert.equal((await getDoc(doc(db,"jobs",id,"applications",phone))).data().sentAt,undefined);
+  await tab("chat");
+  const live = page.locator('packlink-vacancy[data-job="'+id+'"]:visible');
+  await env.withSecurityRulesDisabled(ctx => updateDoc(doc(ctx.firestore(),"jobs",id),{status:"closed"}));
+  await live.getByText("Opening unavailable").waitFor();
+  assert.ok(await live.locator("button").isDisabled());
+  await env.withSecurityRulesDisabled(ctx => updateDoc(doc(ctx.firestore(),"jobs",id),{status:"open"}));
+  await live.getByText(title,{exact:true}).waitFor();
+  await env.withSecurityRulesDisabled(ctx => deleteDoc(doc(ctx.firestore(),"jobs",id)));
+  await live.getByText("Opening unavailable").waitFor();
+  assert.ok(await live.locator("button").isDisabled());
 });

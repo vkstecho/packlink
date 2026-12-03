@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "git": { "deploymentEnabled": { "feature/reviewed-self-join": false } },
+  "git": { "deploymentEnabled": { "feature/reviewed-self-join": false, "release/packlink-staged-review": false } },
   "buildCommand": null,
   "outputDirectory": ".",
   "framework": null,
