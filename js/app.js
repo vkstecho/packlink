@@ -867,9 +867,7 @@ async function enterAppAfterAuth(phone, existingCred) {
     try {
       if (!sessionStorage.getItem("pl_landed_members")) {
         sessionStorage.setItem("pl_landed_members", "1");
-        setTimeout(() => {
-          try { goToPage("members"); startMembers(); } catch (_) {}
-        }, 80);
+        goToPage("members");
       }
     } catch (_) {}
     if (!existing.pinHash) {
@@ -3055,7 +3053,7 @@ function shareVacancy(job) {
     const button = event.currentTarget, threadId = $("#vacancyDestination").value;
     button.disabled = true;
     try {
-      await writeChatMessage({messageType:"vacancy",jobId:job.id,...(threadId ? {text:""} : {})},threadId);
+      await writeChatMessage({messageType:"vacancy",jobId:job.id,text:"Job opening · Reopen updated PackLink / रिक्ति देखने के लिए PackLink फिर खोलें"},threadId);
       if (!button.isConnected) return;
       closeSheet(); goToPage("chat"); setChatMode(threadId ? "dm" : "group");
       if (threadId) openDmThread(threadId); else scrollDown();

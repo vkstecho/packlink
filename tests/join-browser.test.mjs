@@ -355,6 +355,13 @@ test("landing, no-login demo, phone OTP, contextual questions and limited viewer
     await page.locator("#closePhoto").click();
     await page.locator("#attachBtn").click();
     await page.getByText(/Photo posting is paused/).waitFor();
+    await db.doc("jobs/legacy-card-fixture").set({
+      title:"Synthetic compatibility opening", postedBy:mod, createdAt:new Date()
+    });
+    await page.locator('#tabs [data-p="jobs"]').click();
+    await page.locator('[data-share-vacancy="legacy-card-fixture"]').click();
+    await page.locator("#vacancySend").click();
+    await page.locator('packlink-vacancy[data-job="legacy-card-fixture"] button:enabled').waitFor();
     installedRelease = true;
     const shellName = "synthetic-installed-" + randomUUID() + ".html";
     const shellFile = new URL(shellName, root);
@@ -385,6 +392,7 @@ test("landing, no-login demo, phone OTP, contextual questions and limited viewer
       fixture.id,
     );
     assert.ok(legacyRequests > 0);
+    await page.getByText("Job opening · Reopen updated PackLink / रिक्ति देखने के लिए PackLink फिर खोलें",{exact:true}).waitFor();
     await page
       .locator("#chatList")
       .getByText("Group photo · Reopen updated PackLink to view", {

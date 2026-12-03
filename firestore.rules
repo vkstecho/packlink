@@ -93,10 +93,11 @@ service cloud.firestore {
     function validVacancyMessage(m, privateChat) {
       return !m.keys().hasAny(['jobId', 'messageType']) || (
         m.messageType == 'vacancy' && m.jobId is string && m.jobId.size() <= 1500 && m.jobId.matches('[^/]+')
+        && m.get('text','') in ['', 'Job opening · Reopen updated PackLink / रिक्ति देखने के लिए PackLink फिर खोलें']
         && m.createdAt == request.time
         && (privateChat
-          ? m.keys().hasOnly(['senderPhone','senderName','createdAt','messageType','jobId','threadId','text']) && m.text == ''
-          : m.keys().hasOnly(['senderPhone','senderName','createdAt','messageType','jobId','deleted','reactions']) && m.reactions == {})
+          ? m.keys().hasOnly(['senderPhone','senderName','createdAt','messageType','jobId','threadId','text'])
+          : m.keys().hasOnly(['senderPhone','senderName','createdAt','messageType','jobId','deleted','reactions','text']) && m.reactions == {})
         && openHiring(get(/databases/$(database)/documents/jobs/$(m.jobId)).data)
       );
     }
