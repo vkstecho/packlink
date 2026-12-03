@@ -386,7 +386,7 @@ if (document.readyState === "loading") {
 }
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("/sw.js?v=4.1").then((reg) => {
+    navigator.serviceWorker.register("/sw.js?v=4.1-chat-mute").then((reg) => {
       try { reg.update(); } catch (_) {}
     }).catch(() => {});
   });
@@ -1062,8 +1062,8 @@ onAuthStateChanged(auth, async (user) => {
         $("#tabAdmin").classList.toggle("hide", !a);
         $("#chatSettingsBtn")?.classList.toggle("hide", !a);
         renderJobs();
-        applyChatSendLock();
       }
+      applyChatSendLock();
       renderProfile();
     }, () => { signOut(auth); }));
   } catch (e) {
@@ -1108,6 +1108,8 @@ function showPending(phone) {
   }
 }
 function teardown() {
+  if (dmMsgUnsub) { dmMsgUnsub(); dmMsgUnsub = null; }
+  activeDmThreadId = null;
   unsubs.forEach((u) => u()); unsubs = []; booted = false; me = null; membersStarted = false;
   jobApplicationRun++;
   clearJobPractice();
@@ -1570,22 +1572,30 @@ async function loadOlder() {
   } catch (e) { console.error(e); }
   loadingOlder = false;
 }
-let chatOnlyAdmins = false;
+let chatOnlyAdmins = false, groupMuteRecorded = false;
+function groupPostingMuted() {
+  return groupMuteRecorded && !isAdmin && me?.role !== "chatModerator";
+}
 function applyChatSendLock() {
-  const locked = chatOnlyAdmins && !isAdmin;
+  const locked = (chatOnlyAdmins && !isAdmin) || groupPostingMuted();
   const composer = document.querySelector(".composer");
   if (composer) composer.classList.toggle("disabled", locked);
   const banner = $("#chatOnlyAdminsBanner");
-  if (banner) banner.classList.toggle("hide", !locked);
+  if (banner) banner.classList.toggle("hide", !chatOnlyAdmins || isAdmin);
   const msg = $("#msg");
   if (msg) {
     msg.disabled = locked;
-    msg.placeholder = locked ? "Only admins can send messages" : "Message";
+    msg.placeholder = groupPostingMuted() ? "Group posting is muted" : locked ? "Only admins can send messages" : "Message";
   }
   if ($("#attachBtn")) $("#attachBtn").disabled = locked;
   if ($("#sendBtn")) $("#sendBtn").disabled = locked;
 }
 function startChatSettings() {
+  groupMuteRecorded = false;
+  unsubs.push(onSnapshot(doc(db,"groupMutes",me.id), snap => {
+    groupMuteRecorded = !!snap.data()?.muted;
+    applyChatSendLock();
+  }, () => {}));
   $("#chatSettingsBtn")?.classList.toggle("hide", !isAdmin);
   unsubs.push(onSnapshot(doc(db, "settings", "chat"), (s) => {
     chatOnlyAdmins = !!(s.exists() && s.data().onlyAdminsCanSend);
@@ -2542,6 +2552,32 @@ $("#mList").addEventListener("click", (e) => {
   openMember(id);
 });
 
+async function wireGroupMute(id) {
+  const button = $("#groupMute");
+  if (!button) return;
+  try {
+    const state = doc(db,"groupMutes",id);
+    const [current, gate] = await Promise.all([getDoc(state),getDoc(doc(db,"releaseFlags","chatMute"))]);
+    const mute = current.data()?.muted !== true;
+    if (!button.isConnected || (mute && gate.data()?.enabled !== true)) return;
+    button.hidden = false;
+    button.textContent = mute ? "Mute group posting" : "Restore group posting";
+    button.onclick = () => {
+      sheet(`<h3>${button.textContent}</h3><label>Reason<input id="muteReason" maxlength="300"></label><button class="btn" id="confirmMute">Confirm</button>`);
+      $("#confirmMute").onclick = async event => {
+        const submit = event.currentTarget, reason = $("#muteReason").value.trim();
+        if (!reason) return toast("Enter a reason");
+        submit.disabled = true;
+        const audit = doc(collection(db,"groupMuteAudit"));
+        const batch = writeBatch(db);
+        batch.set(state,{muted:mute,event:audit.id});
+        batch.set(audit,{actor:me.id,target:id,muted:mute,reason,at:serverTimestamp()});
+        try { await batch.commit(); closeSheet(); toast("Group posting updated"); }
+        catch { toast("Action unavailable. Reopen the member profile."); submit.disabled = false; }
+      };
+    };
+  } catch { /* The control stays hidden when the policy cannot be read. */ }
+}
 async function openMember(id) {
   const m = membersMap.get(id); if (!m) return;
   let priv = {};
@@ -2551,6 +2587,8 @@ async function openMember(id) {
   const canChangeRole = me.id === SUPER_ADMIN && !isSuperM;
   const canRemove = !isSuperM && (canChangeRole || (m.role ?? "member") === "member");
 
+  const muteControl = (isAdmin || me.role === "chatModerator") && id !== me.id && !isSuperM && (m.role || "member") === "member"
+    ? '<button type="button" class="btn sm ghost" id="groupMute" hidden></button>' : "";
   if (isAdmin) {
     // Editable admin form for any field
     sheet(`<div style="display:flex;gap:12px;align-items:center;margin-bottom:12px"><div class="av big" style="${avStyle(m)};width:64px;height:64px;font-size:26px">${m.photoURL ? "" : esc(initial(m.name))}</div><div><h3 style="margin:0">${esc(m.name || id)}</h3><div class="s" style="color:var(--muted);margin-top:2px"><span class="dot ${isOnline(m) ? "" : "off"}"></span>${esc(lastSeenText(m) || "Offline")}</div><div class="s" style="color:var(--muted);font-size:12px;margin-top:2px">${esc(id)}</div></div></div>
@@ -2575,7 +2613,8 @@ async function openMember(id) {
         <button class="btn sm" id="admSave">Save changes</button>
         <a class="btn sm" href="tel:${esc(id)}" style="text-decoration:none">Call</a>
         <a class="btn sm amber" href="https://wa.me/${esc(String(id).replace(/\D/g, ""))}" target="_blank" rel="noopener" style="text-decoration:none">WhatsApp</a>
-        ${canChangeRole ? `<button class="btn sm ghost" id="mRole">${m.role === "admin" ? "Remove admin" : "Make admin"}</button>` : ""}
+        ${muteControl}
+        ${canChangeRole ? '<label>Role <select id="mRole"><option value="member">Member</option><option value="admin">App Admin</option><option value="chatModerator">Chat Admin</option></select></label>' : ""}
         ${canRemove ? `<button class="btn sm danger" id="mDel">Remove member</button>` : ""}
         <button class="btn sm ghost" onclick="document.getElementById('scrim').classList.remove('on')">Close</button>
       </div>`);
@@ -2610,8 +2649,10 @@ async function openMember(id) {
         toast("Could not save member");
       }
     };
+    void wireGroupMute(id);
     if (canChangeRole) {
-      $("#mRole").onclick = () => { closeSheet(); updateDoc(doc(db, "members", id), { role: m.role === "admin" ? "member" : "admin" }).then(() => toast("Role updated")).catch(() => toast("Not allowed")); };
+      $("#mRole").value = m.role || "member";
+      $("#mRole").onchange = e => updateDoc(doc(db,"members",id),{role:e.target.value}).then(()=>toast("Role updated")).catch(()=>toast("Not allowed"));
     }
     if (canRemove) {
       $("#mDel").onclick = () => confirmSheet("Remove member?", `${m.name || id} will be logged out and can no longer sign in.`, "Remove", async () => {
@@ -2631,9 +2672,11 @@ async function openMember(id) {
     ${m.targetCtc ? kv("Target CTC", m.targetCtc) : ""}
     <p style="margin:10px 0 8px;font-size:12px;color:var(--muted)">Full mobile is private. Send a request — they must accept before you can chat or see their number.</p>
     <div class="acts" style="flex-wrap:wrap">
+    ${muteControl}
     ${!isSelf ? `<button class="btn sm" id="reqMsg">Message request</button>
     <button class="btn sm amber" id="reqMobile">Ask for mobile</button>` : ""}
     <button class="btn sm ghost" onclick="document.getElementById('scrim').classList.remove('on')">Close</button></div>`);
+  void wireGroupMute(id);
   if (!isSelf) {
     $("#reqMsg")?.addEventListener("click", () => { closeSheet(); openDmRequestSheet(id, "message"); });
     $("#reqMobile")?.addEventListener("click", () => { closeSheet(); openDmRequestSheet(id, "mobile"); });
@@ -2927,7 +2970,7 @@ $("#jobsInsightBtn")?.addEventListener("click", () => {
 });
 function shareVacancy(job) {
   if (!openVacancy(job) || !me) return;
-  const groupAllowed = isAdmin || !chatOnlyAdmins;
+  const groupAllowed = !groupPostingMuted() && (isAdmin || !chatOnlyAdmins);
   const threads = dmThreads.filter(t => t.status === "accepted" && t.participants.includes(me.id));
   const groupOption = groupAllowed ? `<option value="">${vacancyText("Group chat","समूह चैट")}</option>` : "";
   const options = threads.map(t => {
@@ -3587,11 +3630,13 @@ async function renderProfile() {
   if ($("#pCurDes")) $("#pCurDes").textContent = me.designation || "—";
   if ($("#pCurCo")) $("#pCurCo").textContent = me.company || "—";
   if ($("#pCurPlant")) $("#pCurPlant").textContent = me.plant || "—";
+  const profileId = me.id;
   let privCtc = "";
   try {
     const p = await getDoc(doc(db, "memberPrivate", me.id));
     if (p.exists() && p.data().ctc) privCtc = p.data().ctc;
   } catch {}
+  if (me?.id !== profileId) return;
   if ($("#pCurCtc")) $("#pCurCtc").textContent = privCtc || "—";
 
   // Editable fields

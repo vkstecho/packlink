@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { after, before, test } from "node:test";
 import { initializeTestEnvironment, assertFails, assertSucceeds } from "@firebase/rules-unit-testing";
 import {
-  arrayUnion, collection, deleteDoc, doc, getDoc, getDocFromServer, getDocs, query,
+  writeBatch, arrayUnion, collection, deleteDoc, doc, getDoc, getDocFromServer, getDocs, query,
   serverTimestamp, setDoc, updateDoc, where
 } from "firebase/firestore";
 
@@ -21,6 +21,7 @@ let env, candidate, recruiter, outsider, suspended, anonymous;
 before(async () => {
   env = await initializeTestEnvironment({
     projectId,
+    storage: {host:"127.0.0.1",port:9199,rules:await readFile(resolve(sourceRoot,"storage.rules"),"utf8")},
     firestore: { host: "127.0.0.1", port: firestorePort, rules: (await readFile(resolve(sourceRoot, "firestore.rules"), "utf8")).replace(/'\+\d{10,15}'/g,"'+15550001999'") }
   });
   await env.clearFirestore();
@@ -191,4 +192,43 @@ test("only the configured owner delegates Firestore roles while app admins manag
   await assertFails(updateDoc(doc(recruiter,"members",carol),{active:false}));
   await assertFails(deleteDoc(doc(recruiter,"members",carol)));
   await assertSucceeds(updateDoc(doc(owner,"members",carol),{role:"member"}));
+});
+
+test("group mute and immutable audit are atomic, scoped and reversible",async()=>{
+  const modId="+15550001720", mod=env.authenticatedContext(modId,{phone_number:modId}).firestore();
+  const target="+15550001721", member=env.authenticatedContext(target,{phone_number:target}).firestore();
+  await env.withSecurityRulesDisabled(async ctx=>{
+    const d=ctx.firestore();
+    await setDoc(doc(d,"members",modId),{active:true,role:"chatModerator"});
+    await setDoc(doc(d,"members",target),{active:true,role:"member"});
+    await setDoc(doc(d,"settings","chat"),{onlyAdminsCanSend:false});
+    await setDoc(doc(d,"dmThreads","mute-dm"),{participants:[target,alice],status:"accepted"});
+  });
+  const change=(d,actor,id,muted)=>{
+    const event=doc(collection(d,"groupMuteAudit")),batch=writeBatch(d);
+    batch.set(doc(d,"groupMutes",id),{muted,event:event.id});
+    batch.set(event,{actor,target:id,muted,at:serverTimestamp(),reason:"Fixture"});
+    return batch.commit();
+  };
+  await assertFails(change(mod,modId,target,true));
+  await env.withSecurityRulesDisabled(ctx=>setDoc(doc(ctx.firestore(),"releaseFlags","chatMute"),{enabled:true}));
+  await assertFails(change(member,target,alice,true));
+  await assertFails(change(mod,modId,bob,true));
+  await assertFails(change(mod,modId,"+15550001999",true));
+  await assertFails(setDoc(doc(mod,"groupMutes",target),{muted:true,event:"abcdefghijklmnopqrst"}));
+  await assertSucceeds(change(mod,modId,target,true));
+  await assertFails(change(mod,modId,target,true));
+  const message={senderPhone:target,deleted:false,reactions:{},text:"fixture",createdAt:serverTimestamp()};
+  await assertFails(setDoc(doc(member,"messages","muted-post"),message));
+  await assertSucceeds(getDocs(collection(member,"messages")));
+  await assertSucceeds(setDoc(doc(member,"dmMessages","mute-dm-post"),{senderPhone:target,threadId:"mute-dm",text:"private fixture",createdAt:serverTimestamp()}));
+  await assertFails(deleteDoc(doc(mod,"members",target)));
+  await assertFails(getDocs(collection(mod,"memberPrivate")));
+  await assertFails(updateDoc(doc(mod,"members",target),{role:"admin"}));
+  await env.withSecurityRulesDisabled(ctx=>setDoc(doc(ctx.firestore(),"releaseFlags","chatMute"),{enabled:false}));
+  await assertSucceeds(change(mod,modId,target,false));
+  await assertSucceeds(setDoc(doc(member,"messages","restored-post"),message));
+  const logs=await getDocs(collection(recruiter,"groupMuteAudit"));
+  assert.equal(logs.size,2);
+  await assertFails(deleteDoc(logs.docs[0].ref));
 });
