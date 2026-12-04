@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "git": { "deploymentEnabled": { "release/chat-vacancy-cards": false, "release/chat-mute": false } },
+  "git": { "deploymentEnabled": { "release/chat-vacancy-cards": false, "release/chat-mute": false, "review/join-admin-bundle": false } },
   "buildCommand": null,
   "outputDirectory": ".",
   "framework": null,
