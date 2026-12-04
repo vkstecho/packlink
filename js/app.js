@@ -2,14 +2,14 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, onAuthStateChanged, RecaptchaVerifier, signInWithPhoneNumber, signOut }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
-  collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot,
+import { initializeFirestore, memoryLocalCache,
+  collection, doc, getDoc, getDocFromServer, getDocsFromServer, getDocs, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot,
   query, where, orderBy, limit, startAfter, startAt, endAt, documentId, serverTimestamp, writeBatch, arrayUnion, arrayRemove, runTransaction }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { getStorage, ref as sref, uploadBytes, getDownloadURL }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js";
 
-import { firebaseConfig, SUPER_ADMIN, WA_CONTACT, practiceContentBaseUrl } from "./config.js";
+import { firebaseConfig, SUPER_ADMIN, practiceContentBaseUrl } from "./config.js";
 import { $, $$, esc, linkify, colors, colorOf, initial, toast, sheet, closeSheet, confirmSheet, fmtTime, shrink } from "./utils.js";
 import { applicationDestination, jobSkills, openJobApplication } from "./job-application.js";
 import { initResume, resetResume } from "./resume.js";
@@ -18,7 +18,7 @@ import { showInterviewPractice } from "./interview-practice.js";
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app); auth.languageCode = "en";
-const db = initializeFirestore(app, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) });
+const db = initializeFirestore(app, { localCache: memoryLocalCache() });
 const storage = getStorage(app);
 
 /* ---------- device remember + PIN / fingerprint ---------- */
@@ -386,7 +386,7 @@ if (document.readyState === "loading") {
 }
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("/sw.js?v=4.1-chat-mute").then((reg) => {
+    navigator.serviceWorker.register("/sw.js?v=4.1-join-review").then((reg) => {
       try { reg.update(); } catch (_) {}
     }).catch(() => {});
   });
@@ -441,12 +441,12 @@ const LD_I18N = {
     eyebrow: "🇮🇳 Made in India · Packaging industry only",
     heroTitle: "Find colleagues.<br><span>Find packaging jobs.</span>",
     lead: "Members-only network for film, converting, printing & plant professionals — not a public job board full of strangers.",
-    statTxt: "Verified members already inside",
+    statTxt: "Members already inside",
     trust1: "See people from your company",
     trust2: "Jobs with skills & urgent hires",
     trust3: "No 1024 member limit",
-    trust4: "Free for verified members",
-    loginOtp: "Log in with OTP",
+    trust4: "Free for members",
+    loginOtp: "Join PackLink / Log in with OTP",
     installApp: "Install app",
     note: "If your number is already registered, OTP works in seconds. Android on Play Store · iOS & Windows via Install.",
     purposeTitle: "Built for packaging people",
@@ -456,7 +456,7 @@ const LD_I18N = {
     card2t: "Jobs that fit the plant",
     card2p: "Hiring & seeking posts with skills, CTC, experience and urgent-hire tags.",
     card3t: "Industry chats",
-    card3p: "Group chat and private messages with verified peers — not open-web applicants.",
+    card3p: "Group chat and private messages with approved members.",
     card4t: "Real plant context",
     card4p: "Profiles with company, plant/city and role — so you know who you are talking to.",
     card5t: "Resume workspace",
@@ -487,7 +487,7 @@ const LD_I18N = {
     shareWa: "Share on WhatsApp",
     shareCopy: "Copy message",
     footerBy: 'by <a href="https://vkstech.com" target="_blank" rel="noopener">VKS Tech</a> · <a href="/privacy.html">Privacy</a>',
-    shareMsg: "PackLink — packaging industry network (members only).\n\n• Find colleagues by company & plant\n• Jobs with skills & urgent hires\n• No 1024 WhatsApp limit\n• Free for verified members\n\nIf your number is already registered, open the link and log in with OTP:\n"
+    shareMsg: "PackLink — packaging industry network (members only).\n\n• Find colleagues by company & plant\n• Jobs with skills & urgent hires\n• No 1024 WhatsApp limit\n• Free for members\n\nIf your number is already registered, open the link and log in with OTP:\n"
   },
   hi: {
     navTag: "पैकेजिंग इंडस्ट्री नेटवर्क",
@@ -496,12 +496,12 @@ const LD_I18N = {
     eyebrow: "🇮🇳 मेड इन इंडिया · केवल पैकेजिंग इंडस्ट्री",
     heroTitle: "सहकर्मी खोजें।<br><span>पैकेजिंग जॉब्स खोजें।</span>",
     lead: "फिल्म, कन्वर्टिंग, प्रिंटिंग और प्लांट प्रोफेशनल्स के लिए मेंबर-ओनली नेटवर्क — अजनबियों वाला आम जॉब बोर्ड नहीं।",
-    statTxt: "वेरिफाइड मेंबर्स पहले से जुड़े हैं",
+    statTxt: "सदस्य पहले से जुड़े हैं",
     trust1: "अपनी कंपनी के लोग देखें",
     trust2: "स्किल और अर्जेंट हायर वाली जॉब्स",
     trust3: "1024 मेंबर की सीमा नहीं",
-    trust4: "वेरिफाइड मेंबर्स के लिए फ्री",
-    loginOtp: "OTP से लॉग इन",
+    trust4: "सदस्यों के लिए मुफ़्त",
+    loginOtp: "पैकलिंक से जुड़ें / OTP लॉग इन",
     installApp: "ऐप इंस्टॉल करें",
     note: "अगर आपका नंबर रजिस्टर्ड है तो OTP सेकंडों में लग जाता है। Android Play Store · iOS और Windows इंस्टॉल से।",
     purposeTitle: "पैकेजिंग वालों के लिए",
@@ -511,7 +511,7 @@ const LD_I18N = {
     card2t: "प्लांट के हिसाब से जॉब्स",
     card2p: "हायरिंग और सीकिंग — स्किल, CTC, अनुभव और अर्जेंट टैग के साथ।",
     card3t: "इंडस्ट्री चैट",
-    card3p: "वेरिफाइड साथियों से ग्रुप और प्राइवेट मैसेज — खुले वेब वाले अजनबी नहीं।",
+    card3p: "स्वीकृत सदस्यों से ग्रुप और निजी चैट करें।",
     card4t: "असली प्लांट कॉन्टेक्स्ट",
     card4p: "प्रोफाइल में कंपनी, प्लांट/शहर और पद — जानें किससे बात हो रही है।",
     card5t: "रिज्यूमे वर्कस्पेस",
@@ -542,7 +542,7 @@ const LD_I18N = {
     shareWa: "WhatsApp पर शेयर",
     shareCopy: "मैसेज कॉपी करें",
     footerBy: '<a href="https://vkstech.com" target="_blank" rel="noopener">VKS Tech</a> द्वारा · <a href="/privacy.html">प्राइवेसी</a>',
-    shareMsg: "PackLink — पैकेजिंग इंडस्ट्री नेटवर्क (केवल मेंबर्स)।\n\n• कंपनी और प्लांट से सहकर्मी खोजें\n• स्किल और अर्जेंट हायर वाली जॉब्स\n• WhatsApp जैसी 1024 लिमिट नहीं\n• वेरिफाइड मेंबर्स के लिए फ्री\n\nअगर आपका नंबर रजिस्टर्ड है तो लिंक खोलें और OTP से लॉग इन करें:\n"
+    shareMsg: "PackLink — पैकेजिंग इंडस्ट्री नेटवर्क (केवल मेंबर्स)।\n\n• कंपनी और प्लांट से सहकर्मी खोजें\n• स्किल और अर्जेंट हायर वाली जॉब्स\n• WhatsApp जैसी 1024 लिमिट नहीं\n• सदस्यों के लिए मुफ़्त\n\nअगर आपका नंबर रजिस्टर्ड है तो लिंक खोलें और OTP से लॉग इन करें:\n"
   }
 };
 
@@ -866,9 +866,7 @@ async function enterAppAfterAuth(phone, existingCred) {
     try {
       if (!sessionStorage.getItem("pl_landed_members")) {
         sessionStorage.setItem("pl_landed_members", "1");
-        setTimeout(() => {
-          try { goToPage("members"); startMembers(); } catch (_) {}
-        }, 80);
+        goToPage("members");
       }
     } catch (_) {}
     if (!existing.pinHash) {
@@ -964,7 +962,9 @@ wireWelcomeVerify();
 
 onAuthStateChanged(auth, async (user) => {
   if (!user) {
+    const signedOutMember = booted;
     teardown();
+    if (signedOutMember) { location.reload(); return; }
     $("#app").classList.add("hide");
     $("#login").classList.add("hide");
     $("#pending")?.classList.add("hide");
@@ -986,27 +986,19 @@ onAuthStateChanged(auth, async (user) => {
     // Don't hang forever on slow Firestore
     let snap = null;
     try {
-      snap = await withTimeout(getDoc(mref), 4000, null);
+      snap = await withTimeout(getDocFromServer(mref), 4000, null);
     } catch (_) { snap = null; }
-    if (phone === SUPER_ADMIN && !(snap && snap.exists && snap.exists())) {
+    if (phone === SUPER_ADMIN && snap && !snap.exists()) {
       try {
         await setDoc(mref, {
           mobile: phone, name: "Admin", company: "", designation: "", department: "",
           role: "admin", active: true, createdAt: serverTimestamp()
         });
-        snap = await withTimeout(getDoc(mref), 3000, null);
+        snap = await withTimeout(getDocFromServer(mref), 3000, null);
       } catch (_) {}
     }
     if (!snap || typeof snap.exists !== "function" || !snap.exists() || snap.data().active === false) {
-      // Not registered / inactive → create access request and show pending screen
-      try {
-        await setDoc(doc(db, "accessRequests", phone), {
-          mobile: phone,
-          requestedAt: serverTimestamp(),
-          status: "pending"
-        }, { merge: true });
-      } catch (_) {}
-      showPending(phone);
+      await showPending(phone);
       showSplash(false);
       return;
     }
@@ -1018,6 +1010,7 @@ onAuthStateChanged(auth, async (user) => {
     }
     booted = true;
     me = { id: phone, ...snap.data() };
+    $("#moderateBtn").classList.toggle("hide", phone !== SUPER_ADMIN && !["admin","chatModerator"].includes(me.role));
     isAdmin = me.role === "admin" || phone === SUPER_ADMIN;
     $("#login").classList.add("hide");
     $("#landing")?.classList.add("hide");
@@ -1056,8 +1049,10 @@ onAuthStateChanged(auth, async (user) => {
         return;
       }
       me = { id: phone, ...d.data() };
+      $("#moderateBtn").classList.toggle("hide", phone !== SUPER_ADMIN && !["admin","chatModerator"].includes(me.role));
       const a = me.role === "admin" || phone === SUPER_ADMIN;
       if (a !== isAdmin) {
+        if (!a && curPage === "admin") goToPage("chat");
         isAdmin = a;
         $("#tabAdmin").classList.toggle("hide", !a);
         $("#chatSettingsBtn")?.classList.toggle("hide", !a);
@@ -1074,43 +1069,87 @@ onAuthStateChanged(auth, async (user) => {
   }
 });
 
-function showPending(phone) {
-  $("#login")?.classList.add("hide");
-  $("#landing")?.classList.add("hide");
-  $("#app")?.classList.add("hide");
-  $("#welcomeVerify")?.classList.add("hide");
-  const pend = $("#pending");
-  if (pend) {
-    pend.classList.remove("hide");
-    const waNum = WA_CONTACT.replace(/\D/g, "");
-    const msg = encodeURIComponent(
-      `Hello Admin, I want to register for PackLink.\n\nMy mobile: ${phone}\n\nI am attaching my current employment proof and Resume.`
-    );
-    const waLink = `https://wa.me/91${waNum}?text=${msg}`;
-    const linkEl = $("#pendingWaLink");
-    if (linkEl) {
-      linkEl.href = waLink;
-      linkEl.textContent = `WhatsApp ${WA_CONTACT}`;
-    }
-    // Watch for approval: when member doc appears, reload into app
-    const unsub = onSnapshot(doc(db, "members", phone), (d) => {
-      if (d.exists() && d.data().active !== false) {
-        unsub();
-        // Re-trigger auth state by forcing a small delay then location reload or re-boot
-        window.location.reload();
-      }
-    });
-    unsubs.push(unsub);
-  } else {
-    // fallback
-    loginErr(`You are not registered in the app. Send WhatsApp to admin ${WA_CONTACT} with current employment proof and Resume.`);
-    signOut(auth);
+const scenarios = {
+  production: "A roll slips during changeover. What would you do? · रोल बदलते समय फिसल गया। आप क्या करेंगे?",
+  quality: "A seal fails inspection. What would you do? · जाँच में सील खराब मिली। आप क्या करेंगे?",
+  supply: "A delivery has the wrong material. What would you do? · डिलीवरी में गलत सामग्री आई। आप क्या करेंगे?"
+};
+async function loadViewerJobs(phone) {
+  const roles = { operator: "Operator · ऑपरेटर", quality: "Quality · गुणवत्ता", maintenance: "Maintenance · रखरखाव", supply: "Supply · आपूर्ति", trainee: "Trainee · प्रशिक्षु" };
+  const schedules = { fullTime: "Full time · पूर्णकालिक", partTime: "Part time · अंशकालिक", apprenticeship: "Apprenticeship · शिक्षुता" };
+  const slots = await Promise.allSettled(Array.from({length: 8}, (_, i) =>
+    getDocFromServer(doc(db, "publicJobSummaries", "slot-" + (i + 1)))));
+  if (auth.currentUser?.phoneNumber !== phone) return;
+  const list = $("#viewerJobs");
+  list.replaceChildren();
+  for (const slot of slots) {
+    const data = slot.status === "fulfilled" && slot.value.data();
+    if (!data?.published || !Object.hasOwn(roles, data.role) || !Object.hasOwn(schedules, data.schedule)) continue;
+    const item = document.createElement("p");
+    item.textContent = roles[data.role] + " · " + schedules[data.schedule];
+    list.append(item);
+  }
+  if (list.childElementCount) {
+    const title = document.createElement("h3");
+    title.textContent = "Public openings · सार्वजनिक रिक्तियाँ";
+    list.prepend(title);
   }
 }
+async function showPending(phone) {
+  for (const id of ["login","landing","app","welcomeVerify"]) $("#" + id).classList.add("hide");
+  $("#pending").classList.remove("hide");
+  const form = $("#joinForm"), status = $("#joinStatus");
+  const request = doc(db, "accessRequests", phone);
+  $("#viewerJobs").replaceChildren();
+  form.hidden = true;
+  form.reset();
+  $("#scenarioPrompt").textContent = "Select an area · क्षेत्र चुनें";
+  status.textContent = "Checking access… · प्रवेश जाँचा जा रहा है…";
+  try {
+    const existing = await getDocFromServer(request);
+    if (existing.exists()) {
+      if (existing.data().status === "pending") void loadViewerJobs(phone);
+      status.textContent = existing.data().status === "pending"
+        ? "Viewer access · दर्शक प्रवेश। Membership review pending · सदस्यता समीक्षा जारी है।"
+        : "Access reviewed · प्रवेश की समीक्षा हो चुकी है।";
+    } else {
+      const flag = await getDocFromServer(doc(db, "releaseFlags", "selfJoin"));
+      form.hidden = flag.data()?.enabled !== true || flag.data()?.privateMediaVerified !== true;
+      status.textContent = form.hidden ? "Self-join is closed · स्व-पंजीकरण बंद है।" : "";
+    }
+  } catch { status.textContent = "Access unavailable. If suspended, return after expiry or ask an app administrator for review. · निलंबन की अवधि पूरी होने पर वापस आएं या प्रशासक से समीक्षा मांगें।"; }
+  form.area.onchange = () => {
+    $("#scenarioPrompt").textContent = scenarios[form.area.value] || "Select an area · क्षेत्र चुनें";
+    form.scenario.value = "";
+  };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const submit = form.querySelector("button");
+    submit.disabled = true;
+    try {
+      await runTransaction(db, async tx => {
+        if (!(await tx.get(request)).exists()) tx.set(request, {
+          mobile: phone, requestedAt: serverTimestamp(), status: "pending",
+          relation: form.relation.value, area: form.area.value, scenario: form.scenario.value
+        });
+      });
+      form.hidden = true;
+      void loadViewerJobs(phone);
+      status.textContent = "Viewer access · दर्शक प्रवेश। Membership review pending · सदस्यता समीक्षा जारी है।";
+    } catch { status.textContent = "Unable to join. Retry when registration is open. · पंजीकरण खुलने पर फिर प्रयास करें।"; }
+    finally { submit.disabled = false; }
+  };
+  unsubs.push(onSnapshot(request, snap => {
+    if (!snap.metadata.fromCache && snap.data()?.status === "approved") {
+      getDocFromServer(doc(db, "members", phone)).then(m => { if (m.exists()) location.reload(); }).catch(() => {});
+    }
+  }, () => {}));
+}
+
 function teardown() {
   if (dmMsgUnsub) { dmMsgUnsub(); dmMsgUnsub = null; }
   activeDmThreadId = null;
-  unsubs.forEach((u) => u()); unsubs = []; booted = false; me = null; membersStarted = false;
+  unsubs.forEach((u) => u()); unsubs = []; isAdmin = false; membersMap.clear(); parsed = []; booted = false; me = null; membersStarted = false;
   jobApplicationRun++;
   clearJobPractice();
   setChatMode("group");
@@ -1355,7 +1394,7 @@ document.addEventListener("click", (e) => {
 const titles = { chat: "Chats", members: "Members", jobs: "Jobs", resume: "Resume", profile: "Profile", admin: "Admin" };
 let curPage = "chat";
 function goToPage(p) {
-  if (!p || !titles[p]) return;
+  if (!p || !titles[p] || (p === "admin" && !isAdmin)) return;
   if (p !== "chat" && chatMode === "practice") clearJobPractice();
   curPage = p;
   $$("#tabs button").forEach((x) => x.classList.toggle("on", x.dataset.p === p));
@@ -1538,7 +1577,10 @@ function startChat() {
       if (newFromOthers && curPage !== "chat") { unread += newFromOthers; setBadge(); }
       else if (curPage === "chat" && stick) markRead();
     }
-  }, (err) => console.error("chat", err)));
+  }, (err) => {
+    if (err.code === "permission-denied") { list.replaceChildren(); nodes.clear(); }
+    else console.error("chat", err);
+  }));
 }
 function applyChatSearch() {
   const q = ($("#cSearch")?.value || "").trim().toLowerCase();
@@ -1602,6 +1644,59 @@ function startChatSettings() {
     applyChatSendLock();
   }, () => {}));
 }
+$("#moderateBtn")?.addEventListener("click", async () => {
+  if (!isAdmin && me?.role !== "chatModerator") return;
+  let directory, gate;
+  try { [directory, gate] = await Promise.all([getDocsFromServer(collection(db, "members")),getDocFromServer(doc(db,"releaseFlags","moderation"))]); }
+  catch { return toast("Could not load current members."); }
+  const choices = directory.docs.map(d => ({...d.data(), id:d.id})).filter(m => m.id !== me.id && m.id !== SUPER_ADMIN && (m.role || "member") === "member");
+  sheet(`<h3>Moderate the group chat</h3>
+    <label>Members (choose up to 25)<select multiple id="modTargets">${choices.map(m =>
+      `<option value="${esc(m.id)}">${esc(displayNameOrPhone(m.name,m.id))}</option>`).join("")}</select></label>
+    <label>Action<select id="modAction">
+    <option value="removeFromChat">Remove from group</option><option value="restoreChat">Restore group access</option>
+    <option value="suspend">Suspend app access temporarily</option><option value="restoreAccount">Restore app access</option></select></label>
+    <label>Suspension duration (hours)<input type="number" id="modHours" min="1" max="168" value="24"></label>
+    <label>Reason<input id="modReason" maxlength="300"></label>
+    <button id="modApply" class="btn">Apply action</button>
+    ${isAdmin ? '<div id="modReviews"></div>' : '<button id="modReview" class="btn">Send for app admin review</button>'}
+    <p role="status" id="modStatus"></p>`);
+  if (gate.data()?.enabled !== true) {
+    for (const option of [...$("#modAction").options]) {
+      if (!["restoreAccount","restoreChat"].includes(option.value)) option.remove();
+    }
+    $("#modReview")?.remove();
+    $("#modStatus").textContent = "New actions are closed. Existing restrictions can be restored.";
+  }
+  if (gate.data()?.privateMediaVerified !== true) {
+    $("#modAction [value=suspend]")?.remove();
+    $("#modAction [value=removeFromChat]")?.remove();
+  }
+  async function apply(data, button) {
+    button.disabled = true;
+    try {
+      const {getFunctions, httpsCallable} = await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-functions.js");
+      await httpsCallable(getFunctions(app, "asia-south1"), "moderateMembers")(data);
+      closeSheet(); toast(data.submitForReview ? "Sent for review" : "Action recorded");
+    } catch (err) { $("#modStatus").textContent = err.message; button.disabled = false; }
+  }
+  for (const button of [$("#modApply"), $("#modReview")].filter(Boolean)) button.onclick = () =>
+    apply({ targets: [...$("#modTargets").selectedOptions].map(o => o.value), action: $("#modAction").value,
+      reason: $("#modReason").value, hours: Number($("#modHours").value), submitForReview: button.id === "modReview" }, button);
+  if (isAdmin) {
+    const list = $("#modReviews");
+    const reviews = await getDocs(query(collection(db,"moderationReviews"),where("status","==","pending"),limit(25)));
+    for (const r of reviews.docs) {
+      const data = r.data(), row = document.createElement("p");
+      row.textContent = `${data.action} · ${data.targets.join(", ")} · ${data.reason} · requested by ${data.actor} `;
+      const approve = document.createElement("button"), decline = document.createElement("button");
+      approve.textContent = "Approve"; decline.textContent = "Decline";
+      approve.onclick = () => apply({action:data.action, targets:data.targets, hours:data.hours, reason:data.reason, reviewId:r.id}, approve);
+      decline.onclick = async () => { try { await updateDoc(r.ref,{status:"declined",reviewedBy:me.id,reviewedAt:serverTimestamp()}); row.remove(); } catch { toast("Review failed"); } };
+      row.append(approve, decline); list.append(row);
+    }
+  }
+});
 $("#chatSettingsBtn")?.addEventListener("click", () => {
   if (!isAdmin) return;
   sheet(`<h3>Chat settings</h3>
@@ -2402,6 +2497,7 @@ function renderMembers() {
     const titleName = displayNameOrPhone(m.name, m.id);
     const sub = [m.company, m.plant, m.designation, m.department].filter(Boolean).join(" · ") || displayPhone(m.mobile || m.id);
     const badges = [
+      m.verifiedProfile === true ? '<span class="tag">Verified profile</span>' : "",
       m.role === "admin" ? '<span class="tag">Admin</span>' : "",
       m.openToWork ? '<span class="work-badge">Open to work</span>' : "",
       m.isHiring ? '<span class="hire-badge">Hiring</span>' : "",
@@ -2613,6 +2709,7 @@ async function openMember(id) {
         <button class="btn sm" id="admSave">Save changes</button>
         <a class="btn sm" href="tel:${esc(id)}" style="text-decoration:none">Call</a>
         <a class="btn sm amber" href="https://wa.me/${esc(String(id).replace(/\D/g, ""))}" target="_blank" rel="noopener" style="text-decoration:none">WhatsApp</a>
+        <label><input id="admVerified" type="checkbox" ${id === me.id ? "disabled" : ""} ${m.verifiedProfile === true ? "checked" : ""}> Verified profile</label>
         ${muteControl}
         ${canChangeRole ? '<label>Role <select id="mRole"><option value="member">Member</option><option value="admin">App Admin</option><option value="chatModerator">Chat Admin</option></select></label>' : ""}
         ${canRemove ? `<button class="btn sm danger" id="mDel">Remove member</button>` : ""}
@@ -2623,6 +2720,7 @@ async function openMember(id) {
       if (!name) return toast("Name cannot be empty");
       const data = {
         name,
+        ...(id !== me.id && $("#admVerified").checked !== (m.verifiedProfile === true) ? { verifiedProfile: $("#admVerified").checked } : {}),
         about: ($("#admAbout")?.value || "").trim(),
         company: ($("#admCompany")?.value || "").trim(),
         plant: ($("#admPlant")?.value || "").trim(),
@@ -2654,7 +2752,7 @@ async function openMember(id) {
       $("#mRole").value = m.role || "member";
       $("#mRole").onchange = e => updateDoc(doc(db,"members",id),{role:e.target.value}).then(()=>toast("Role updated")).catch(()=>toast("Not allowed"));
     }
-    if (canRemove) {
+    if ($("#mDel")) {
       $("#mDel").onclick = () => confirmSheet("Remove member?", `${m.name || id} will be logged out and can no longer sign in.`, "Remove", async () => {
         try { const b = writeBatch(db); b.delete(doc(db, "members", id)); b.delete(doc(db, "memberPrivate", id)); await b.commit(); toast("Member removed"); } catch { toast("Could not remove"); }
       });
@@ -2694,11 +2792,11 @@ function startPending() {
   if (!isAdmin) return;
   if (pendingUnsub) return;
   pendingUnsub = onSnapshot(
-    query(collection(db, "accessRequests"), orderBy("requestedAt", "desc"), limit(50)),
+    query(collection(db, "accessRequests"), where("status", "==", "pending")),
     (snap) => {
       const rows = snap.docs
         .map((d) => ({ id: d.id, ...d.data() }))
-        .filter((r) => r.status === "pending" && !membersMap.has(r.id));
+        .sort((a,b) => (b.requestedAt?.toMillis?.() || 0) - (a.requestedAt?.toMillis?.() || 0));
       const el = $("#pendingList");
       if (!el) return;
       if (!rows.length) {
@@ -2712,7 +2810,7 @@ function startPending() {
           <div class="av" style="background:${colorOf(mob)}">${esc(initial(mob))}</div>
           <div style="flex:1">
             <div class="t">${esc(mob)}</div>
-            <div class="s">Requested ${esc(when)}</div>
+            <div class="s">Requested ${esc(when)} · ${esc([r.relation,r.area,r.scenario].filter(Boolean).join(" / "))}</div>
           </div>
           <button class="btn sm amber" data-approve="${esc(mob)}">Approve</button>
         </div>`;
@@ -2731,25 +2829,16 @@ document.addEventListener("click", async (e) => {
   btn.disabled = true;
   btn.textContent = "Approving…";
   try {
-    await setDoc(doc(db, "members", mob), {
-      mobile: mob,
-      name: mob,
-      company: "",
-      designation: "",
-      department: "",
-      role: "member",
-      active: true,
-      addedBy: me.id,
-      createdAt: serverTimestamp()
-    }, { merge: true });
-    await updateDoc(doc(db, "accessRequests", mob), { status: "approved", approvedAt: serverTimestamp(), approvedBy: me.id }).catch(() => {});
-    // Open WhatsApp to the user with approval message (no API)
-    const digits = String(mob).replace(/\D/g, "");
-    const text = encodeURIComponent(
-      `Your PackLink login has been approved.\n\nYou can now open the PackLink app and sign in with this mobile number.\n\nWelcome to the packaging professionals network.`
-    );
-    window.open(`https://wa.me/${digits}?text=${text}`, "_blank");
-    toast("Member approved. WhatsApp opened.");
+    await runTransaction(db, async tx => {
+      const member = doc(db, "members", mob), request = doc(db, "accessRequests", mob);
+      const pending = await tx.get(request), existing = await tx.get(member);
+      if (!pending.exists() || pending.data().status !== "pending") return;
+      if (existing.exists() && existing.data().active === false) throw Error("Inactive member");
+      if (!existing.exists()) tx.set(member, { mobile: mob, name: mob, role: "member", active: true,
+        addedBy: me.id, createdAt: serverTimestamp() });
+      tx.update(request, { status: "approved", approvedAt: serverTimestamp(), approvedBy: me.id });
+    });
+    toast("Membership approved");
   } catch (err) {
     toast("Could not approve");
     btn.disabled = false;
@@ -2777,6 +2866,7 @@ function normPhone(v) {
 let parsed = [];
 $("#xlIn").addEventListener("change", async (e) => {
   const f = e.target.files[0]; if (!f) return;
+  if (!isAdmin) return;
   if (!window.XLSX) return toast("Excel reader still loading, try again");
   await startMembers();
   const wb = XLSX.read(await f.arrayBuffer(), { type: "array" });
@@ -2796,6 +2886,7 @@ $("#xlIn").addEventListener("change", async (e) => {
   $("#xlGo")?.addEventListener("click", uploadMembers);
 });
 async function uploadMembers() {
+  if (!isAdmin) return;
   const btn = $("#xlGo"); btn.disabled = true;
   try {
     const rows = parsed.filter((p) => p.mob !== SUPER_ADMIN); let done = 0;
@@ -2829,16 +2920,19 @@ $("#aAdd").onclick = async () => {
 
 /* ---------- admin: Download members Excel ---------- */
 $("#xlDownload")?.addEventListener("click", async () => {
+  if (!isAdmin) return;
   if (!window.XLSX) return toast("Excel library still loading, try again");
   await startMembers();
+  let privateRows;
+  try {
+    // An unfiltered private-directory query requires current app-admin access.
+    const result = await getDocsFromServer(collection(db, "memberPrivate"));
+    privateRows = new Map(result.docs.map(row => [row.id, row.data()]));
+  } catch { return toast("Export requires current app administrator access."); }
   const rows = [];
   for (const m of membersMap.values()) {
     if (m.active === false) continue;
-    let priv = {};
-    try {
-      const p = await getDoc(doc(db, "memberPrivate", m.id));
-      if (p.exists()) priv = p.data();
-    } catch {}
+    const priv = privateRows.get(m.id) || {};
     rows.push({
       "Mobile Number": m.mobile || m.id,
       "Name": m.name || "",
