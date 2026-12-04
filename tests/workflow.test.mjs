@@ -24,7 +24,15 @@ const errors = [];
 const legacyContactRequests = [];
 
 before(async () => {
-  env = await initializeTestEnvironment({ projectId, firestore: { host: "127.0.0.1", port: firestorePort } });
+  const backendRef = process.env.PACKLINK_BACKEND_REF;
+  const policy = file => backendRef ? {
+    rules: execFileSync("git", ["show", backendRef + ":" + file], {cwd: sourceRoot, encoding: "utf8"})
+      .replace(/'\+\d{10,15}'/g, "'+15550001999'")
+  } : {};
+  env = await initializeTestEnvironment({projectId,
+    firestore: {host: "127.0.0.1", port: firestorePort, ...policy("firestore.rules")},
+    storage: {host: "127.0.0.1", port: 9199, ...policy("storage.rules")}
+  });
   await env.clearFirestore();
   await env.withSecurityRulesDisabled(async (context) => {
     const admin = context.firestore();
@@ -556,5 +564,26 @@ test("shipped 4.1 client posts and opens a synthetic group photo under the candi
     const photo = document.querySelector('#chatList img.pic[src^="http://127.0.0.1:9199/"]');
     photo?.scrollIntoView();
     return photo?.naturalWidth > 0;
+  });
+});
+
+test("mixed-version new phone enters the pending screen without membership", {skip:!process.env.PACKLINK_BACKEND_REF}, async () => {
+  const newPhone="+15550001777";
+  legacyReader=false;
+  await page.evaluate(()=>window.testAuth.signOut());
+  await page.goto(testOrigin);
+  await page.locator("#ldLoginHero").click();
+  await page.locator("#cc").selectOption("+1");
+  await page.locator("#phone").fill(newPhone.slice(2));
+  await click("sendOtp"); await page.locator("#stepOtp").waitFor();
+  const rows=(await (await fetch(authOrigin+"/emulator/v1/projects/"+projectId+"/verificationCodes")).json()).verificationCodes;
+  await page.locator("#otp").fill(rows.filter(row=>row.phoneNumber===newPhone).at(-1).code);
+  await page.locator("#pending").waitFor();
+  const candidateClient = process.env.PACKLINK_BACKEND_REF === "57c6a93ba6319445a714acf430485f7936c2c110";
+  if (candidateClient) await page.locator("#joinStatus").filter({hasText:/unavailable/i}).waitFor();
+  await env.withSecurityRulesDisabled(async ctx=>{
+    const d=ctx.firestore();
+    assert.equal((await getDoc(doc(d,"members",newPhone))).exists(),false);
+    assert.equal((await getDoc(doc(d,"accessRequests",newPhone))).exists(),!candidateClient);
   });
 });

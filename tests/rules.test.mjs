@@ -232,3 +232,27 @@ test("group mute and immutable audit are atomic, scoped and reversible",async()=
   assert.equal(logs.size,2);
   await assertFails(deleteDoc(logs.docs[0].ref));
 });
+
+test("DM request needs recipient acceptance before a candidate can message", async () => {
+  const thread = (db) => doc(db, "dmThreads", "request-test");
+  const message = doc(candidate, "dmMessages", "first-reply");
+  const body = {threadId: "request-test", senderPhone: alice, text: "Hello", createdAt: serverTimestamp()};
+  await assertSucceeds(setDoc(thread(candidate), {participants: [alice,bob], requestedBy:alice,
+    status:"pending", requestType:"message", shareMobile:false}));
+  await assertFails(updateDoc(thread(candidate), {status:"accepted"}));
+  await assertFails(setDoc(message,body));
+  await assertSucceeds(updateDoc(thread(recruiter), {status:"accepted", shareMobile:false, updatedAt:serverTimestamp()}));
+  await assertSucceeds(setDoc(message, body));
+  await assertSucceeds(updateDoc(thread(candidate), {lastMessage:"Hello",updatedAt:serverTimestamp()}));
+});
+
+test("ordinary member retains the existing self-service account removal batch", async () => {
+  const {writeBatch}=await import("firebase/firestore");
+  const id="+15550128300", client=env.authenticatedContext(id,{phone_number:id}).firestore();
+  await env.withSecurityRulesDisabled(async context=>{
+    await setDoc(doc(context.firestore(),"members",id),{active:true,role:"member"});
+  });
+  const batch=writeBatch(client);
+  for (const path of ["members","memberPrivate","accessRequests"]) batch.delete(doc(client,path,id));
+  await assertSucceeds(batch.commit());
+});

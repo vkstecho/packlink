@@ -11,7 +11,7 @@ import { chromium } from "playwright-core";
 
 const root = fileURLToPath(new URL("../",import.meta.url));
 const sdk = dirname(createRequire(import.meta.url).resolve("firebase/package.json"));
-const shipped = "9a03831589c4078dcffe8c1c221ee7934934af5a";
+const shipped = "57c6a93ba6319445a714acf430485f7936c2c110";
 test("a populated PackLink 4.1 worker upgrades its shell to the gated review candidate on ordinary reopen", async () => {
   let updated = false;
   const server = createServer(async (req,res) => {
@@ -40,21 +40,21 @@ test("a populated PackLink 4.1 worker upgrades its shell to the gated review can
     let page = await context.newPage();
     await page.goto(origin);
     await page.waitForFunction(() => !!navigator.serviceWorker.controller);
-    assert.ok(await page.evaluate(async () => !!await (await caches.open("packlink-v41")).match("/js/app.js?v=4.1")));
+    assert.ok(await page.evaluate(async () => !!await (await caches.open("packlink-v43")).match("/js/app.js?v=4.1-chat-mute")));
     await page.evaluate(() => localStorage.setItem("upgrade-fixture","retained"));
     updated = true;
     await page.close();
     page = await context.newPage();
     await page.goto(origin);
-    await page.waitForFunction(() => navigator.serviceWorker.controller?.scriptURL.endsWith("/sw.js?v=4.1-chat-mute"));
+    await page.waitForFunction(() => navigator.serviceWorker.controller?.scriptURL.endsWith("/sw.js?v=4.1-join-review"));
     await page.reload();
-    assert.equal(await page.evaluate(async () => (await caches.keys()).includes("packlink-v41")),false);
+    assert.equal(await page.evaluate(async () => (await caches.keys()).includes("packlink-v43")),false);
     assert.match(await page.title(),/PackLink 4\.1/);
     assert.equal(await page.evaluate(() => localStorage.getItem("upgrade-fixture")),"retained");
     await page.waitForFunction(() => !!customElements.get("packlink-vacancy"));
     const assets = await page.evaluate(async () => {
-      const cache = await caches.open("packlink-v43");
-      return Promise.all(["/js/app.js?v=4.1-chat-mute","/css/app.css?v=4.1-chat-mute"].map(async path => (await cache.match(path)).text()));
+      const cache = await caches.open("packlink-v44");
+      return Promise.all(["/js/app.js?v=4.1-join-review","/css/app.css?v=4.1-join-review"].map(async path => (await cache.match(path)).text()));
     });
     assert.equal(assets[0],await readFile(join(root,"js/app.js"),"utf8"));
     assert.equal(assets[1],await readFile(join(root,"css/app.css"),"utf8"));
