@@ -1,10 +1,10 @@
 /* PackLink service worker – network-first shell so deploys apply quickly */
-const CACHE = "packlink-v41";
+const CACHE = "packlink-v43";
 const SHELL = [
   "/",
   "/index.html",
-  "/css/app.css?v=4.1",
-  "/js/app.js?v=4.1",
+  "/css/app.css?v=4.1-chat-mute",
+  "/js/app.js?v=4.1-chat-mute",
   "/js/job-application.js",
   "/js/interview-practice.js",
   "/js/practice-recordings.js",

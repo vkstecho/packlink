@@ -65,18 +65,19 @@ service cloud.firestore {
       // All active members can list/read the directory
       allow read: if isActiveMember();
 
-      // Super admin bootstrap: create own admin doc if missing
-      allow create: if isSuperAdmin() && isOwner(uid)
-        || isAdmin();
+      function ordinary(data) {
+        return data.get('role','member') == 'member';
+      }
 
-      // Own profile / presence updates
-      allow update: if isActiveMember() && isOwner(uid) && onlySelfProfileKeys()
-        // Admins may edit any member (role, active, profile fields)
-        || isAdmin();
+      allow create: if isSuperAdmin() || (isAdmin() && uid != '+918929397949' && ordinary(request.resource.data));
+      allow update: if (isActiveMember() && isOwner(uid) && onlySelfProfileKeys())
+        || isSuperAdmin()
+        || (isAdmin() && request.resource.data.get('role','member') == resource.data.get('role','member')
+          && ((uid != '+918929397949' && ordinary(resource.data))
+            || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['active'])));
+      allow delete: if uid != '+918929397949' && (isOwner(uid) || isSuperAdmin()
+        || (isAdmin() && ordinary(resource.data)));
 
-      // Soft-remove is done by delete or active:false; only admin (not self-demote super)
-      // Owner may delete own account (self-service delete)
-      allow delete: if (isAdmin() && uid != '+918929397949') || (isOwner(uid) && uid != '+918929397949');
     }
 
     // ---- private HR fields (admin write; owner can read + update own ctc) ----
@@ -107,11 +108,47 @@ service cloud.firestore {
       );
     }
 
+    function chatAdmin() {
+      return isActiveMember() && (isAdmin() || memberDoc(phone()).get('role','member') == 'chatModerator');
+    }
+    function groupCanPost() {
+      let state = /databases/$(database)/documents/groupMutes/$(phone());
+      return isActiveMember() && (chatAdmin() || !exists(state) || !get(state).data.muted);
+    }
+    match /releaseFlags/chatMute {
+      allow get: if isActiveMember();
+      allow write: if isSuperAdmin();
+    }
+    match /groupMutes/{target} {
+      allow get: if chatAdmin() || (isActiveMember() && isOwner(target));
+      function transition() {
+        let data = request.resource.data;
+        let audit = /databases/$(database)/documents/groupMuteAudit/$(data.event);
+        return chatAdmin() && target != phone() && target != '+918929397949'
+          && memberDoc(target).get('role','member') == 'member'
+          && data.keys().hasOnly(['muted','event']) && data.muted is bool
+          && data.event.matches('[a-zA-Z0-9]{20}')
+          && (!data.muted || get(/databases/$(database)/documents/releaseFlags/chatMute).data.enabled == true)
+          && !exists(audit) && getAfter(audit).data.target == target && getAfter(audit).data.muted == data.muted;
+      }
+      allow create: if request.resource.data.muted == true && transition();
+      allow update: if request.resource.data.muted != resource.data.muted && transition();
+    }
+    match /groupMuteAudit/{event} {
+      allow read: if isAdmin();
+      allow create: if chatAdmin() && request.resource.data.keys().hasOnly(['actor','target','muted','reason','at'])
+        && request.resource.data.actor == phone() && request.resource.data.at == request.time
+        && request.resource.data.target is string && request.resource.data.target.matches('[+][0-9]{8,15}')
+        && request.resource.data.reason is string && request.resource.data.reason.size() <= 300
+        && request.resource.data.reason.matches('(?s).*[^[:space:]].*')
+        && getAfter(/databases/$(database)/documents/groupMutes/$(request.resource.data.target)).data.event == event;
+    }
+
     // ---- group chat messages ----
     match /messages/{msgId} {
       allow read: if isActiveMember();
 
-      allow create: if isActiveMember() && validVacancyMessage(request.resource.data, false)
+      allow create: if groupCanPost() && validVacancyMessage(request.resource.data, false)
         && request.resource.data.senderPhone == phone()
         && request.resource.data.keys().hasAll(['senderPhone', 'createdAt', 'deleted'])
         && request.resource.data.deleted == false
@@ -119,7 +156,7 @@ service cloud.firestore {
 
       // Soft-delete: author or admin may clear content
       // Reactions: any active member may update the reactions map only
-      allow update: if isActiveMember() && (
+      allow update: if groupCanPost() && (
         // soft delete by author or admin
         (
           (resource.data.senderPhone == phone() || isAdmin())
